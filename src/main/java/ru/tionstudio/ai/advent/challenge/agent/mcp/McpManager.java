@@ -10,20 +10,38 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
-/** Shared MCP connections. One manually managed Docker stdio server has one serialized attach session. */
+/** Independent, serialized-per-server MCP connections backed by the persistent server registry. */
 public final class McpManager {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final long REQUEST_TIMEOUT_MS = 30_000;
+    private final McpServerStore store;
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
+
+    public McpManager() {
+        this(new McpServerStore(Path.of("settings.db")));
+    }
+
+    public McpManager(McpServerStore store) {
+        this.store = store;
+    }
+
+    public McpServerStore registry() {
+        return store;
+    }
 
     public void close() {
         for (Connection connection : connections.values()) {
@@ -34,8 +52,19 @@ public final class McpManager {
         connections.clear();
     }
 
-    public ObjectNode connect(String server, String path) {
-        Connection connection = connection(server, path);
+    public ObjectNode save(JsonNode definition) {
+        ObjectNode saved = store.save(definition);
+        disconnect(saved.path("id").asText());
+        return saved;
+    }
+
+    public void delete(String id) {
+        disconnect(id);
+        store.delete(id);
+    }
+
+    public ObjectNode connect(String id) {
+        Connection connection = connection(id);
         synchronized (connection) {
             try {
                 connection.ensureConnected();
@@ -46,23 +75,17 @@ public final class McpManager {
         }
     }
 
-    public ObjectNode status(String server, String path) {
-        String key = key(server, path);
-        Connection connection = connections.get(key);
-        if (connection == null) {
-            ObjectNode status = baseStatus(server, path);
-            status.put("connected", false);
-            status.put("state", "disconnected");
-            status.put("label", "Не подключено");
-            return status;
-        }
+    public ObjectNode status(String id) {
+        ObjectNode definition = store.get(id);
+        Connection connection = connections.get(id);
+        if (connection == null) return baseStatus(definition);
         synchronized (connection) {
             return connection.status();
         }
     }
 
-    public ObjectNode call(String server, String path, String method, JsonNode params) {
-        Connection connection = connection(server, path);
+    public ObjectNode call(String id, String method, JsonNode params) {
+        Connection connection = connection(id);
         synchronized (connection) {
             long started = System.nanoTime();
             try {
@@ -73,9 +96,6 @@ public final class McpManager {
                 response.put("ok", !isError);
                 response.set("result", result);
                 if (isError) {
-                    // MCP tool failures are successful JSON-RPC responses with
-                    // result.isError=true. Surface their text content instead
-                    // of reducing them to a generic "Ошибка MCP" downstream.
                     String error = contentText(result);
                     response.put("error", error.isBlank()
                             ? "MCP-инструмент завершился с ошибкой без описания." : error);
@@ -93,27 +113,64 @@ public final class McpManager {
         }
     }
 
-    private Connection connection(String server, String path) {
-        validate(server, path);
-        return connections.computeIfAbsent(key(server, path), ignored -> new Connection(server, path));
+    /** Compatibility for the original GitHub-only diagnostic client and smoke tests. */
+    public ObjectNode connect(String server, String path) {
+        requireLegacyGithub(server, path);
+        return connect("github");
     }
 
-    private static String key(String server, String path) {
-        return server + "|" + path;
+    public ObjectNode status(String server, String path) {
+        requireLegacyGithub(server, path);
+        return status("github");
     }
 
-    private static void validate(String server, String path) {
-        if (!"github".equals(server)) throw new IllegalArgumentException("Неизвестный MCP-сервер: " + server);
-        if (path == null || !path.matches("docker://[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")) {
-            throw new IllegalArgumentException("Для GitHub MCP укажите путь docker://github-mcp-server.");
+    public ObjectNode call(String server, String path, String method, JsonNode params) {
+        requireLegacyGithub(server, path);
+        return call("github", method, params);
+    }
+
+    private static void requireLegacyGithub(String server, String path) {
+        if (!"github".equals(server) || !"docker://github-mcp-server".equals(path)) {
+            throw new IllegalArgumentException("Для зарегистрированных MCP используйте serverId из реестра.");
         }
     }
 
-    private static ObjectNode baseStatus(String server, String path) {
+    private Connection connection(String id) {
+        ObjectNode definition = store.get(id);
+        if (!definition.path("enabled").asBoolean(false)) {
+            throw new IllegalArgumentException("MCP-сервер отключён: " + id);
+        }
+        return connections.computeIfAbsent(id, ignored -> new Connection(definition));
+    }
+
+    private void disconnect(String id) {
+        Connection connection = connections.remove(id);
+        if (connection == null) return;
+        synchronized (connection) {
+            connection.closeTransport();
+        }
+    }
+
+    private static ObjectNode baseStatus(ObjectNode definition) {
         ObjectNode status = MAPPER.createObjectNode();
-        status.put("server", server);
-        status.put("path", path);
+        status.put("server", definition.path("id").asText());
+        status.put("name", definition.path("name").asText());
+        status.put("transport", definition.path("transport").asText());
+        status.put("path", target(definition));
+        status.put("connected", false);
+        status.put("state", "disconnected");
+        status.put("label", "Не подключено");
+        status.put("lastError", "");
         return status;
+    }
+
+    private static String target(ObjectNode definition) {
+        return switch (definition.path("transport").asText()) {
+            case "docker-stdio" -> "docker://" + definition.path("config").path("container").asText();
+            case "process-stdio" -> definition.path("config").path("command").asText();
+            case "streamable-http" -> definition.path("config").path("url").asText();
+            default -> "";
+        };
     }
 
     private static String safe(String message) {
@@ -134,34 +191,35 @@ public final class McpManager {
     }
 
     private static final class Connection {
-        private final String server;
-        private final String path;
+        private final ObjectNode definition;
         private Process process;
         private BufferedReader stdout;
         private BufferedWriter stdin;
         private Thread stderrReader;
         private final StringBuilder stderr = new StringBuilder();
+        private HttpClient httpClient;
+        private String httpSessionId = "";
         private boolean initialized;
         private long nextId;
         private String lastError = "";
         private String serverName = "";
         private String serverVersion = "";
 
-        private Connection(String server, String path) {
-            this.server = server;
-            this.path = path;
+        private Connection(ObjectNode definition) {
+            this.definition = definition.deepCopy();
         }
 
         private void ensureConnected() throws IOException, InterruptedException {
-            if (initialized && process != null && process.isAlive()) return;
+            if (initialized && isAlive()) return;
             closeTransport();
             initialized = false;
             lastError = "";
-            String container = path.substring("docker://".length());
-            process = new ProcessBuilder(resolveDocker(), "attach", container).start();
-            stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-            stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
-            startStderrReader();
+            String transport = definition.path("transport").asText();
+            if ("streamable-http".equals(transport)) {
+                httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+            } else {
+                startProcess(transport);
+            }
 
             ObjectNode params = MAPPER.createObjectNode();
             params.put("protocolVersion", "2024-11-05");
@@ -173,11 +231,49 @@ public final class McpManager {
                 serverName = result.path("serverInfo").path("name").asText("");
                 serverVersion = result.path("serverInfo").path("version").asText("");
             } catch (IOException e) {
-                // docker attach connects to the server's existing stdio session.
-                // After a transport reconnect the server may already be initialized.
                 if (!String.valueOf(e.getMessage()).contains("duplicate \"initialize\" received")) throw e;
             }
             initialized = true;
+        }
+
+        private void startProcess(String transport) throws IOException {
+            ProcessBuilder builder;
+            if ("docker-stdio".equals(transport)) {
+                builder = new ProcessBuilder(resolveDocker(), "attach",
+                        definition.path("config").path("container").asText());
+            } else if ("process-stdio".equals(transport)) {
+                ObjectNode config = (ObjectNode) definition.path("config");
+                List<String> command = new ArrayList<>();
+                command.add(config.path("command").asText());
+                for (JsonNode arg : config.path("args")) command.add(arg.asText());
+                builder = new ProcessBuilder(command);
+                String directory = config.path("workingDirectory").asText("").trim();
+                if (!directory.isEmpty()) builder.directory(new File(directory));
+                for (var entry : config.path("env").properties()) {
+                    builder.environment().put(entry.getKey(), resolveEnvironment(entry.getValue().asText()));
+                }
+            } else {
+                throw new IOException("Неизвестный транспорт MCP: " + transport);
+            }
+            process = builder.start();
+            stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+            startStderrReader();
+        }
+
+        private static String resolveEnvironment(String value) {
+            if (value.startsWith("env:")) {
+                return System.getenv().getOrDefault(value.substring(4), "");
+            }
+            if (value.matches("\\$\\{[a-zA-Z_][a-zA-Z0-9_]*}")) {
+                return System.getenv().getOrDefault(value.substring(2, value.length() - 1), "");
+            }
+            return value;
+        }
+
+        private boolean isAlive() {
+            return "streamable-http".equals(definition.path("transport").asText())
+                    ? httpClient != null : process != null && process.isAlive();
         }
 
         private JsonNode request(String method, JsonNode params) throws IOException, InterruptedException {
@@ -187,6 +283,11 @@ public final class McpManager {
             request.put("id", id);
             request.put("method", method);
             request.set("params", params);
+            return "streamable-http".equals(definition.path("transport").asText())
+                    ? httpRequest(request, id) : processRequest(request, id);
+        }
+
+        private JsonNode processRequest(ObjectNode request, long id) throws IOException, InterruptedException {
             write(request);
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_TIMEOUT_MS);
             while (true) {
@@ -203,7 +304,7 @@ public final class McpManager {
                     }
                     if (!response.path("id").isIntegralNumber() || response.path("id").asLong() != id) continue;
                     if (response.has("error")) {
-                        throw new IOException("Ошибка " + method + ": " + response.path("error"));
+                        throw new IOException("Ошибка " + request.path("method").asText() + ": " + response.path("error"));
                     }
                     return response.path("result");
                 }
@@ -211,12 +312,83 @@ public final class McpManager {
             }
         }
 
-        private void notify(String method, JsonNode params) throws IOException {
+        private JsonNode httpRequest(ObjectNode request, long id) throws IOException, InterruptedException {
+            ObjectNode config = (ObjectNode) definition.path("config");
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(config.path("url").asText()))
+                    .timeout(Duration.ofMillis(REQUEST_TIMEOUT_MS))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", "2024-11-05")
+                    .POST(HttpRequest.BodyPublishers.ofString(request.toString(), StandardCharsets.UTF_8));
+            if (!httpSessionId.isEmpty()) builder.header("Mcp-Session-Id", httpSessionId);
+            String tokenEnv = config.path("tokenEnv").asText("").trim();
+            if (!tokenEnv.isEmpty()) {
+                String token = System.getenv(tokenEnv);
+                if (token == null || token.isBlank()) throw new IOException("Переменная окружения " + tokenEnv + " не задана.");
+                builder.header("Authorization", "Bearer " + token);
+            }
+            HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            String session = response.headers().firstValue("Mcp-Session-Id").orElse("");
+            if (!session.isEmpty()) httpSessionId = session;
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IOException("MCP HTTP " + response.statusCode() + ": " + safe(response.body()));
+            }
+            JsonNode payload = parseHttpPayload(response.body());
+            if (payload == null || !payload.path("id").isIntegralNumber() || payload.path("id").asLong() != id) {
+                throw new IOException("MCP HTTP вернул ответ с неожиданным id.");
+            }
+            if (payload.has("error")) throw new IOException("Ошибка " + request.path("method").asText() + ": " + payload.path("error"));
+            return payload.path("result");
+        }
+
+        private static JsonNode parseHttpPayload(String body) throws IOException {
+            if (body == null || body.isBlank()) return null;
+            try {
+                return MAPPER.readTree(body);
+            } catch (Exception ignored) {
+                JsonNode last = null;
+                for (String line : body.split("\\R")) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if (data.isEmpty() || "[DONE]".equals(data)) continue;
+                    try { last = MAPPER.readTree(data); } catch (Exception ignoredData) { }
+                }
+                if (last != null) return last;
+                throw new IOException("Не удалось разобрать MCP HTTP/SSE-ответ.");
+            }
+        }
+
+        private void notify(String method, JsonNode params) throws IOException, InterruptedException {
             ObjectNode notification = MAPPER.createObjectNode();
             notification.put("jsonrpc", "2.0");
             notification.put("method", method);
             notification.set("params", params);
-            write(notification);
+            if ("streamable-http".equals(definition.path("transport").asText())) {
+                httpRequestNotification(notification);
+            } else {
+                write(notification);
+            }
+        }
+
+        private void httpRequestNotification(ObjectNode notification) throws IOException, InterruptedException {
+            ObjectNode config = (ObjectNode) definition.path("config");
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(config.path("url").asText()))
+                    .timeout(Duration.ofMillis(REQUEST_TIMEOUT_MS))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", "2024-11-05")
+                    .POST(HttpRequest.BodyPublishers.ofString(notification.toString(), StandardCharsets.UTF_8));
+            if (!httpSessionId.isEmpty()) builder.header("Mcp-Session-Id", httpSessionId);
+            String tokenEnv = config.path("tokenEnv").asText("").trim();
+            if (!tokenEnv.isEmpty()) {
+                String token = System.getenv(tokenEnv);
+                if (token == null || token.isBlank()) throw new IOException("Переменная окружения " + tokenEnv + " не задана.");
+                builder.header("Authorization", "Bearer " + token);
+            }
+            HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IOException("MCP HTTP notification " + response.statusCode() + ": " + safe(response.body()));
+            }
         }
 
         private void write(JsonNode message) throws IOException {
@@ -240,8 +412,8 @@ public final class McpManager {
         }
 
         private ObjectNode status() {
-            ObjectNode status = baseStatus(server, path);
-            boolean connected = initialized && process != null && process.isAlive();
+            ObjectNode status = baseStatus(definition);
+            boolean connected = initialized && isAlive();
             status.put("connected", connected);
             status.put("state", connected ? "connected" : lastError.isEmpty() ? "disconnected" : "error");
             status.put("label", connected ? "Подключено" : lastError.isEmpty() ? "Не подключено" : "Ошибка подключения");
@@ -269,14 +441,14 @@ public final class McpManager {
                         }
                     }
                 } catch (IOException ignored) {
-                    // Detaching closes stderr.
+                    // Closing the transport closes stderr.
                 }
             });
         }
 
         private String diagnostics() {
             synchronized (stderr) {
-                return stderr.isEmpty() ? "" : "\nDocker/MCP: " + stderr.toString().trim();
+                return stderr.isEmpty() ? "" : "\nProcess/MCP: " + stderr.toString().trim();
             }
         }
 
@@ -284,8 +456,8 @@ public final class McpManager {
             initialized = false;
             Process current = process;
             if (current != null) {
-                // Terminate only docker attach; the manually managed container stays alive.
-                current.descendants().forEach(ProcessHandle::destroy);
+                boolean docker = "docker-stdio".equals(definition.path("transport").asText());
+                if (docker) current.descendants().forEach(ProcessHandle::destroy);
                 current.destroy();
                 try {
                     if (!current.waitFor(500, TimeUnit.MILLISECONDS)) {
@@ -302,6 +474,8 @@ public final class McpManager {
             stdout = null;
             stdin = null;
             stderrReader = null;
+            httpClient = null;
+            httpSessionId = "";
         }
     }
 

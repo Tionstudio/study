@@ -27,6 +27,7 @@
         :focus-visible { outline: 2px solid var(--accent-dark); }
         button { cursor: pointer; }
         button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; opacity: .55; }
+        [hidden] { display: none !important; }
         .app { max-width: 1720px; height: calc(100dvh - 40px); min-height: 0; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
         .header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
         h1 { margin: 0; font-size: 21px; letter-spacing: -.02em; }
@@ -48,8 +49,20 @@
         }
         .checks { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; min-height: 35px; flex-wrap: wrap; }
         .checks label { display: flex; gap: 7px; align-items: center; white-space: nowrap; }
-        .checks .mcp-picker select { min-width: 145px; }
-        .checks .mcp-path input { width: 230px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); padding: 7px 9px; font: 12px var(--code); }
+        .mcp-multiselect { position: relative; min-width: 190px; }
+        #mcpSelector { width: 100%; text-align: left; }
+        .mcp-menu { position: absolute; z-index: 30; top: calc(100% + 5px); left: 0; width: min(390px, calc(100vw - 50px)); padding: 7px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 30px rgb(20 28 35 / 16%); }
+        .mcp-menu.hidden { display: none; }
+        .mcp-option { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 5px; border-bottom: 1px solid var(--line); }
+        .mcp-option:last-of-type { border-bottom: 0; }
+        .mcp-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mcp-option-status { color: var(--muted); font-size: 11px; }
+        .mcp-option-status.connected { color: var(--accent-dark); }
+        .mcp-option-status.error { color: var(--danger); }
+        .mcp-menu-actions { display: flex; gap: 6px; flex-wrap: wrap; padding: 7px 4px 2px; }
+        .mcp-editor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .mcp-editor-grid .control:has(textarea), .mcp-editor-grid .wide { grid-column: 1 / -1; }
+        .mcp-editor-grid textarea { min-height: 70px; font: 12px/1.45 var(--code); }
         #mcpConnectionStatus.connected { color: var(--accent-dark); border-color: var(--accent); }
         #mcpConnectionStatus.error { color: var(--danger); }
         .settings-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
@@ -65,6 +78,10 @@
         .btn.small { min-height: 29px; padding: 4px 8px; font-size: 12px; }
         .chat-panel { flex: 1; min-height: 320px; display: flex; flex-direction: column; overflow: hidden; }
         #chat { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+        /* Flex children must keep their content height in a scrollable chat.
+           Otherwise long conversations shrink blocks while their text keeps
+           its original height and spills over neighbouring messages. */
+        #chat > * { flex: 0 0 auto; min-width: 0; }
         .empty { margin: auto; max-width: 480px; text-align: center; color: var(--muted); line-height: 1.6; }
         .msg { max-width: 88%; padding: 10px 13px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
         .msg.user { align-self: flex-end; background: var(--accent-dark); color: var(--surface); border-bottom-right-radius: 4px; }
@@ -292,7 +309,7 @@
                         <div class="control"><label for="stickyKeep">Факты: пакет M сообщений</label><input id="stickyKeep" type="number" min="1" max="500" value="20"></div>
                         <div class="control"><label for="factsMax">Максимум sticky-фактов</label><input id="factsMax" type="number" min="5" max="500" value="50"></div>
                         <div class="control"><label for="maxToolCalls">Максимум вызовов подряд</label><input id="maxToolCalls" type="number" min="1" max="50" value="5"></div>
-                        <div class="checks"><label><input id="stickyFacts" type="checkbox" checked> Sticky-факты</label><label hidden title="Конечный автомат и планирование работают всегда"><input id="planning" type="checkbox" checked> Планирование</label><label><input id="tools" type="checkbox"> Инструменты</label><label class="mcp-picker">MCP <select id="mcpServer"><option value="">Нет</option><option value="github">GitHub MCP · stdio</option></select></label><label class="mcp-path">Путь <input id="mcpPath" type="text" value="docker://github-mcp-server" spellcheck="false"></label><button id="mcpConnectionStatus" class="btn small" type="button" title="Проверить или обновить статус MCP">○ Не подключено</button></div>
+                        <div class="checks"><label><input id="stickyFacts" type="checkbox" checked> Sticky-факты</label><label hidden title="Конечный автомат и планирование работают всегда"><input id="planning" type="checkbox" checked> Планирование</label><label><input id="tools" type="checkbox"> Инструменты</label><div class="mcp-multiselect"><button id="mcpSelector" class="btn small" type="button" aria-haspopup="true" aria-expanded="false">MCP: нет ▼</button><div id="mcpMenu" class="mcp-menu hidden"><div id="mcpOptions"></div><div class="mcp-menu-actions"><button id="mcpSelectAll" class="btn small" type="button">Выбрать все</button><button id="mcpSelectNone" class="btn small" type="button">Снять выбор</button><button id="addMcpServer" class="btn small primary" type="button">＋ Добавить MCP</button></div></div></div><button id="mcpConnectionStatus" class="btn small" type="button" title="Подключить выбранные MCP">○ Не подключено</button></div>
                         <div class="settings-actions">
                             <button id="checkGitHubMcp" class="btn" type="button" title="Запустить официальный GitHub MCP Server в Docker и проверить протокол stdio">GitHub MCP · stdio</button>
                             <button id="newTask" class="btn" type="button">Новая задача</button>
@@ -400,6 +417,23 @@
         <div class="mcp-actions"><button id="runMcpCheck" class="btn primary" type="button">Проверить подключение</button><span class="mcp-help">Backend не запускает и не останавливает контейнер.</span></div>
         <div id="mcpStatus" class="status" role="status"></div>
         <div id="mcpResult"></div>
+    </div>
+</dialog>
+
+<dialog id="mcpRegistryDialog" aria-labelledby="mcpRegistryTitle">
+    <div class="profile-dialog-head"><h3 id="mcpRegistryTitle">Настройка MCP</h3><button id="closeMcpRegistry" class="btn small" type="button" aria-label="Закрыть">×</button></div>
+    <div class="profile-dialog-body">
+        <div class="mcp-editor-grid">
+            <div class="control"><label for="mcpEditId">ID</label><input id="mcpEditId" maxlength="64" placeholder="filesystem"></div>
+            <div class="control"><label for="mcpEditName">Название</label><input id="mcpEditName" maxlength="100" placeholder="Локальные файлы"></div>
+            <div class="control"><label for="mcpEditTransport">Транспорт</label><select id="mcpEditTransport"><option value="docker-stdio">Docker · stdio</option><option value="process-stdio">Процесс · stdio</option><option value="streamable-http">Streamable HTTP</option></select></div>
+            <div class="control"><label><input id="mcpEditEnabled" type="checkbox" checked> Сервер включён</label></div>
+            <div class="control wide" id="mcpDockerConfig"><label for="mcpEditContainer">Имя запущенного контейнера</label><input id="mcpEditContainer" placeholder="github-mcp-server"></div>
+            <div class="control wide" id="mcpProcessConfig"><label for="mcpEditCommand">Команда запуска</label><input id="mcpEditCommand" placeholder="npx"><label for="mcpEditArgs">Аргументы — по одному на строку</label><textarea id="mcpEditArgs" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;D:\data"></textarea><label for="mcpEditEnv">Переменные процесса KEY=значение или KEY=env:ИМЯ</label><textarea id="mcpEditEnv" placeholder="API_KEY=env:MY_API_KEY"></textarea></div>
+            <div class="control wide" id="mcpHttpConfig"><label for="mcpEditUrl">MCP endpoint</label><input id="mcpEditUrl" type="url" placeholder="https://example.com/mcp"><label for="mcpEditTokenEnv">Переменная окружения с Bearer-токеном (необязательно)</label><input id="mcpEditTokenEnv" placeholder="REMOTE_MCP_TOKEN"></div>
+        </div>
+        <div class="profile-editor-actions"><button id="saveMcpServer" class="btn primary" type="button">Сохранить</button><button id="testMcpServer" class="btn" type="button">Проверить</button><button id="deleteMcpServer" class="btn danger" type="button">Удалить</button></div>
+        <div id="mcpRegistryStatus" class="status" role="status"></div>
     </div>
 </dialog>
 
@@ -521,7 +555,7 @@
         if (tool === 'mcp_call' && args) {
             const method = args.method || 'MCP';
             const name = args.params?.name;
-            return 'MCP · ' + (name || method);
+            return (args.server || 'MCP') + ' · ' + (name || method);
         }
         return toolLabels[tool] || 'Инструмент: ' + (tool || 'неизвестно');
     }
@@ -710,6 +744,8 @@
         el.replaceWith(collapsed); pendingDecisions.delete(d.id); scrollChat();
     }
 
+    let mcpServers = [];
+    let selectedMcpServerIds = new Set();
     function settingsPayload(overrides = {}) {
         const mode = overrides.compression || $('compression').value;
         const n = Number(overrides.windowSize || $('windowSize').value || 20);
@@ -723,18 +759,17 @@
             planning: overrides.planning ?? $('planning').checked,
             tools: overrides.tools ?? $('tools').checked,
             stickyFacts: overrides.stickyFacts ?? $('stickyFacts').checked,
-            mcpServer: overrides.mcpServer ?? $('mcpServer').value,
-            mcpPath: overrides.mcpPath ?? $('mcpPath').value.trim()
+            mcpServerIds: overrides.mcpServerIds ?? [...selectedMcpServerIds]
         };
     }
     function saveSettings() {
         const data = {mainModel:$('mainModel').value, analysisModel:$('analysisModel').value, compression:$('compression').value,
             windowSize:$('windowSize').value, summaryEvery:$('summaryEvery').value, stickyKeep:$('stickyKeep').value, factsMax:$('factsMax').value,
             maxToolCalls:$('maxToolCalls').value, planning:$('planning').checked, tools:$('tools').checked,
-            stickyFacts:$('stickyFacts').checked, mcpServer:$('mcpServer').value, mcpPath:$('mcpPath').value.trim()};
+            stickyFacts:$('stickyFacts').checked, mcpServerIds:[...selectedMcpServerIds]};
         localStorage.setItem('agentV2Settings', JSON.stringify(data));
         updateCompressionUi();
-        if (!busy) logAction('settings_change', {compression:data.compression, stickyFacts:data.stickyFacts, mainModel:data.mainModel, analysisModel:data.analysisModel, mcpServer:data.mcpServer});
+        if (!busy) logAction('settings_change', {compression:data.compression, stickyFacts:data.stickyFacts, mainModel:data.mainModel, analysisModel:data.analysisModel, mcpServerIds:data.mcpServerIds});
     }
     function updateCompressionUi() {
         const mode = $('compression').value;
@@ -742,9 +777,8 @@
         $('summaryEvery').disabled = busy || mode !== 'summary';
         $('stickyKeep').disabled = busy || mode === 'summary' || !$('stickyFacts').checked;
         $('factsMax').disabled = busy || !$('stickyFacts').checked;
-        $('mcpServer').disabled = busy || !$('tools').checked;
-        $('mcpPath').disabled = busy || !$('tools').checked || !$('mcpServer').value;
-        $('mcpConnectionStatus').disabled = busy || !$('tools').checked || !$('mcpServer').value;
+        $('mcpSelector').disabled = busy;
+        $('mcpConnectionStatus').disabled = busy || !selectedMcpServerIds.size;
         $('windowLabel').textContent = mode === 'sliding' ? 'N последних записей' : mode === 'summary' ? 'N сообщений без сжатия' : 'N сообщений';
     }
     function setBusy(value, chatRunning = false) {
@@ -922,13 +956,16 @@
 
     function emptyDialogStats() {
         return {turns:0, hasUsage:false, promptTokens:0, completionTokens:0, totalTokens:0,
-            llmCalls:0, toolCalls:0, mcpCalls:0, mcpErrors:0, durationMs:0, abortedTurns:0};
+            llmCalls:0, toolCalls:0, mcpCalls:0, mcpErrors:0, mcpByServer:{}, durationMs:0, abortedTurns:0};
     }
     function accumulateDialogStats(done) {
         const stats = done.stats || {};
         dialogStats.turns++;
         for (const key of ['promptTokens','completionTokens','totalTokens','llmCalls','toolCalls','mcpCalls','mcpErrors']) {
             if (Number.isFinite(stats[key])) dialogStats[key] += stats[key];
+        }
+        for (const [server,count] of Object.entries(stats.mcpByServer || {})) {
+            if (Number.isFinite(count)) dialogStats.mcpByServer[server] = (dialogStats.mcpByServer[server] || 0) + count;
         }
         if (['promptTokens','completionTokens','totalTokens'].some(key => Number.isFinite(stats[key]))) {
             dialogStats.hasUsage = true;
@@ -949,6 +986,7 @@
             'MCP всего: ' + dialogStats.mcpCalls,
             'Время всего: ' + (dialogStats.durationMs / 1000).toFixed(1) + ' с');
         if (dialogStats.mcpErrors) chips.push('MCP ошибки: ' + dialogStats.mcpErrors);
+        for (const [server,count] of Object.entries(dialogStats.mcpByServer)) chips.push(server + ': ' + count);
         if (dialogStats.abortedTurns) chips.push('Прервано ходов: ' + dialogStats.abortedTurns);
         $('turnChips').innerHTML = chips.map(x => '<span class="chip">' + escapeHtml(x) + '</span>').join('');
     }
@@ -961,6 +999,7 @@
         if (stats.llmCalls != null) chips.push('LLM: ' + stats.llmCalls);
         if (stats.toolCalls != null) chips.push('Инструменты: ' + stats.toolCalls);
         if (stats.mcpCalls != null) chips.push('MCP: ' + stats.mcpCalls + (stats.mcpErrors ? ' · ошибки: ' + stats.mcpErrors : ''));
+        for (const [server,count] of Object.entries(stats.mcpByServer || {})) chips.push(server + ': ' + count);
         if (done.durationMs != null) chips.push((done.durationMs / 1000).toFixed(1) + ' с');
         if (done.aborted) chips.push('Прервано');
         return chips;
@@ -1644,37 +1683,161 @@
     }
 
     let mcpStatusSerial = 0;
-    function renderMcpConnection(data) {
+    function mcpStatusText(status) {
+        return status?.connected ? 'Подключено' : status?.state === 'error' ? 'Ошибка' : 'Не подключено';
+    }
+    function renderMcpConnection() {
+        const selected = mcpServers.filter(s => selectedMcpServerIds.has(s.id));
+        const connected = selected.filter(s => s.status?.connected).length;
+        const errors = selected.filter(s => s.status?.state === 'error').length;
         const el = $('mcpConnectionStatus');
-        el.classList.toggle('connected', !!data?.connected);
-        el.classList.toggle('error', data?.state === 'error');
-        el.textContent = data?.connected ? '● MCP подключено' : data?.state === 'error' ? '✕ MCP ошибка' : '○ MCP не подключено';
-        el.title = data?.connected
-            ? [data.serverName, data.serverVersion, data.path].filter(Boolean).join(' · ')
-            : (data?.lastError || 'Нажмите для подключения к выбранному MCP');
+        el.classList.toggle('connected', connected > 0 && connected === selected.length);
+        el.classList.toggle('error', errors > 0);
+        el.textContent = !selected.length ? '○ MCP не выбрано'
+            : errors ? '✕ MCP: ' + connected + '/' + selected.length + ' · ошибки: ' + errors
+            : connected === selected.length ? '● MCP подключено: ' + connected
+            : '○ MCP: ' + connected + '/' + selected.length;
+        el.title = selected.map(s => s.name + ': ' + mcpStatusText(s.status) + (s.status?.lastError ? ' — ' + s.status.lastError : '')).join('\n')
+            || 'Выберите один или несколько MCP';
+        $('mcpSelector').textContent = selected.length ? 'MCP: ' + selected.length + ' выбрано ▼' : 'MCP: нет ▼';
+        renderMcpOptions();
+        updateCompressionUi();
+    }
+    function renderMcpOptions() {
+        const root = $('mcpOptions');
+        root.innerHTML = '';
+        for (const server of mcpServers) {
+            const row = document.createElement('div'); row.className = 'mcp-option';
+            const check = document.createElement('input'); check.type = 'checkbox'; check.id = 'mcp-option-' + server.id;
+            check.checked = selectedMcpServerIds.has(server.id); check.disabled = !server.enabled || busy;
+            check.onchange = () => {
+                if (check.checked) selectedMcpServerIds.add(server.id); else selectedMcpServerIds.delete(server.id);
+                saveSettings(); renderMcpConnection();
+            };
+            const label = document.createElement('label'); label.htmlFor = check.id; label.className = 'mcp-option-name';
+            label.textContent = server.name + ' · ' + server.transport + (server.enabled ? '' : ' · отключён');
+            const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'btn small'; edit.textContent = '⚙';
+            edit.title = mcpStatusText(server.status) + (server.status?.lastError ? ': ' + server.status.lastError : '');
+            edit.onclick = () => openMcpEditor(server);
+            const status = document.createElement('span'); status.className = 'mcp-option-status ' + (server.status?.state || '');
+            status.textContent = mcpStatusText(server.status);
+            label.appendChild(document.createElement('br')); label.appendChild(status);
+            row.append(check, label, edit); root.appendChild(row);
+        }
+        if (!mcpServers.length) root.innerHTML = '<div class="status">Серверы не зарегистрированы.</div>';
+    }
+    async function loadMcpServers() {
+        const response = await fetch('/api/v2/agent/mcp/servers');
+        const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось загрузить MCP');
+        mcpServers = data.items || [];
+        const available = new Set(mcpServers.filter(s => s.enabled).map(s => s.id));
+        selectedMcpServerIds = new Set([...selectedMcpServerIds].filter(id => available.has(id)));
+        renderMcpConnection();
     }
     async function refreshMcpConnection(connect = false) {
-        const server = $('mcpServer').value, path = $('mcpPath').value.trim();
         const serial = ++mcpStatusSerial;
-        if (!server || !$('tools').checked) { renderMcpConnection(null); return; }
+        const ids = [...selectedMcpServerIds];
+        if (!ids.length) { renderMcpConnection(); return; }
         if (connect) $('mcpConnectionStatus').textContent = '⋯ MCP подключение';
-        try {
-            const endpoint = connect ? '/api/v2/agent/mcp/connect'
-                : '/api/v2/agent/mcp/status?server=' + encodeURIComponent(server) + '&path=' + encodeURIComponent(path);
-            const response = await fetch(endpoint, connect
-                ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({server, path})}
-                : undefined);
-            const data = await response.json();
-            if (serial === mcpStatusSerial) {
+        await Promise.all(ids.map(async id => {
+            const server = mcpServers.find(s => s.id === id); if (!server) return;
+            try {
+                const response = await fetch(connect ? '/api/v2/agent/mcp/connect'
+                    : '/api/v2/agent/mcp/status?server=' + encodeURIComponent(id), connect
+                    ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({server:id})} : undefined);
+                const data = await response.json();
                 if (!response.ok) throw new Error(data.error || 'Ошибка MCP');
-                renderMcpConnection(data);
+                server.status = data;
+            } catch (error) {
+                server.status = {state:'error', connected:false, lastError:error.message};
             }
-        } catch (error) {
-            if (serial === mcpStatusSerial) renderMcpConnection({state:'error', lastError:error.message});
-        }
+        }));
+        if (serial === mcpStatusSerial) renderMcpConnection();
     }
     $('mcpConnectionStatus').onclick = () => refreshMcpConnection(true);
-    setInterval(() => { if (!busy) refreshMcpConnection(false); }, 5000);
+    $('mcpSelector').onclick = () => {
+        const open = $('mcpMenu').classList.toggle('hidden') === false;
+        $('mcpSelector').setAttribute('aria-expanded', String(open));
+    };
+    document.addEventListener('click', event => {
+        if (!event.target.closest('.mcp-multiselect')) { $('mcpMenu').classList.add('hidden'); $('mcpSelector').setAttribute('aria-expanded', 'false'); }
+    });
+    $('mcpSelectAll').onclick = () => { selectedMcpServerIds = new Set(mcpServers.filter(s => s.enabled).map(s => s.id)); saveSettings(); renderMcpConnection(); };
+    $('mcpSelectNone').onclick = () => { selectedMcpServerIds.clear(); saveSettings(); renderMcpConnection(); };
+    setInterval(() => { if (!busy && selectedMcpServerIds.size) refreshMcpConnection(false); }, 5000);
+
+    function updateMcpTransportFields() {
+        const transport = $('mcpEditTransport').value;
+        $('mcpDockerConfig').hidden = transport !== 'docker-stdio';
+        $('mcpProcessConfig').hidden = transport !== 'process-stdio';
+        $('mcpHttpConfig').hidden = transport !== 'streamable-http';
+    }
+    function openMcpEditor(server = null) {
+        $('mcpMenu').classList.add('hidden');
+        $('mcpRegistryTitle').textContent = server ? 'MCP · ' + server.name : 'Новый MCP-сервер';
+        $('mcpEditId').value = server?.id || ''; $('mcpEditId').readOnly = !!server;
+        $('mcpEditName').value = server?.name || '';
+        $('mcpEditTransport').value = server?.transport || 'docker-stdio';
+        $('mcpEditEnabled').checked = server?.enabled !== false;
+        const config = server?.config || {};
+        $('mcpEditContainer').value = config.container || 'github-mcp-server';
+        $('mcpEditCommand').value = config.command || '';
+        $('mcpEditArgs').value = (config.args || []).join('\n');
+        $('mcpEditEnv').value = Object.entries(config.env || {}).map(([k,v]) => k + '=' + v).join('\n');
+        $('mcpEditUrl').value = config.url || '';
+        $('mcpEditTokenEnv').value = config.tokenEnv || '';
+        $('mcpRegistryStatus').textContent = ''; $('mcpRegistryStatus').classList.remove('error');
+        $('deleteMcpServer').hidden = !server;
+        updateMcpTransportFields(); $('mcpRegistryDialog').showModal();
+    }
+    function mcpEditorPayload() {
+        const transport = $('mcpEditTransport').value;
+        const config = transport === 'docker-stdio' ? {container:$('mcpEditContainer').value.trim()}
+            : transport === 'process-stdio' ? {command:$('mcpEditCommand').value.trim(),
+                args:$('mcpEditArgs').value.split('\n').map(v => v.trim()).filter(Boolean), env:{}}
+            : {url:$('mcpEditUrl').value.trim(), tokenEnv:$('mcpEditTokenEnv').value.trim()};
+        if (transport === 'process-stdio') {
+            for (const line of $('mcpEditEnv').value.split('\n').map(v => v.trim()).filter(Boolean)) {
+                const at = line.indexOf('='); if (at < 1) throw new Error('Переменные процесса: формат KEY=значение.');
+                config.env[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+            }
+        }
+        return {id:$('mcpEditId').value.trim(), name:$('mcpEditName').value.trim(), transport, config, enabled:$('mcpEditEnabled').checked};
+    }
+    async function saveMcpServer() {
+        const payload = mcpEditorPayload();
+        const response = await fetch('/api/v2/agent/mcp/servers', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+        const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось сохранить MCP');
+        selectedMcpServerIds.add(data.id); saveSettings(); await loadMcpServers();
+        return data;
+    }
+    $('addMcpServer').onclick = () => openMcpEditor();
+    $('mcpEditTransport').onchange = updateMcpTransportFields;
+    $('closeMcpRegistry').onclick = () => $('mcpRegistryDialog').close();
+    $('mcpRegistryDialog').onclick = event => { if (event.target === $('mcpRegistryDialog')) $('mcpRegistryDialog').close(); };
+    $('saveMcpServer').onclick = async () => {
+        try { await saveMcpServer(); $('mcpRegistryDialog').close(); setStatus('MCP-сервер сохранён.'); }
+        catch (error) { $('mcpRegistryStatus').textContent = error.message; $('mcpRegistryStatus').classList.add('error'); }
+    };
+    $('testMcpServer').onclick = async () => {
+        try {
+            $('mcpRegistryStatus').textContent = 'Сохранение и подключение…'; $('mcpRegistryStatus').classList.remove('error');
+            const saved = await saveMcpServer();
+            const response = await fetch('/api/v2/agent/mcp/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({server:saved.id})});
+            const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Ошибка подключения');
+            await loadMcpServers();
+            $('mcpRegistryStatus').textContent = data.connected ? 'Подключено: ' + (data.serverName || saved.name) : (data.lastError || 'Не подключено');
+            $('mcpRegistryStatus').classList.toggle('error', !data.connected);
+        } catch (error) { $('mcpRegistryStatus').textContent = error.message; $('mcpRegistryStatus').classList.add('error'); }
+    };
+    $('deleteMcpServer').onclick = async () => {
+        const id = $('mcpEditId').value; if (!id || !confirm('Удалить MCP-сервер ' + id + '?')) return;
+        try {
+            const response = await fetch('/api/v2/agent/mcp/servers', {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})});
+            const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось удалить MCP');
+            selectedMcpServerIds.delete(id); saveSettings(); await loadMcpServers(); $('mcpRegistryDialog').close();
+        } catch (error) { $('mcpRegistryStatus').textContent = error.message; $('mcpRegistryStatus').classList.add('error'); }
+    };
 
     let mcpChecking = false;
     function renderMcpResult(data) {
@@ -1793,9 +1956,7 @@
         try { scriptData = JSON.parse(await file.text()); if (!Array.isArray(scriptData.dialogs)) throw new Error(); $('runScript').disabled = busy; setStatus('Скрипт загружен: ' + scriptData.dialogs.length + ' диалогов.'); logAction('script_loaded', {dialogs:scriptData.dialogs.length}); }
         catch { setStatus('Некорректный скрипт: нужен объект с массивом dialogs.', true); }
     };
-    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','mcpServer','mcpPath']) $(id).addEventListener('change', saveSettings);
-    for (const id of ['mcpServer','mcpPath']) $(id).addEventListener('change', () => refreshMcpConnection(true));
-    $('tools').addEventListener('change', () => refreshMcpConnection($('tools').checked));
+    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools']) $(id).addEventListener('change', saveSettings);
 
     async function init() {
         const response = await fetch('/api/models'); const data = await response.json();
@@ -1805,14 +1966,16 @@
             const saved = JSON.parse(localStorage.getItem('agentV2Settings') || 'null');
             if (saved) {
                 for (const [key,value] of Object.entries(saved)) if ($(key)) { if ($(key).type === 'checkbox') $(key).checked = value; else $(key).value = value; }
+                if (Array.isArray(saved.mcpServerIds)) selectedMcpServerIds = new Set(saved.mcpServerIds);
+                else if (saved.mcpServer) selectedMcpServerIds = new Set([saved.mcpServer]);
                 // Legacy sticky compression = lastN history + independently enabled facts.
                 if (saved.compression === 'sticky') { $('compression').value = 'lastN'; $('stickyFacts').checked = true; }
             }
         } catch { /* defaults */ }
         updateCompressionUi();
-        await loadProfiles(localStorage.getItem('agentV2ProfileId') || '');
+        await Promise.all([loadProfiles(localStorage.getItem('agentV2ProfileId') || ''), loadMcpServers()]);
         await restoreHistory();
-        refreshMcpConnection(true);
+        refreshMcpConnection(false);
     }
     init().catch(e => setStatus(e.message, true));
 </script>

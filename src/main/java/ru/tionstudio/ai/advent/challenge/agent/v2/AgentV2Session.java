@@ -14,6 +14,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -71,7 +72,7 @@ public class AgentV2Session {
                            int summaryKeep, int summaryEvery, int slidingMessages,
                            int stickyKeep, int factsMax, int factsConsolidateEvery,
                            boolean toolsEnabled, boolean stickyFacts,
-                           String mcpServer, String mcpPath) {
+                           List<String> mcpServerIds) {
     }
 
     private record Entry(String role, String content) {
@@ -97,10 +98,11 @@ public class AgentV2Session {
     private final LlmClient client;
     private final AgentTools tools;
     private final McpManager mcpManager;
-    private String mcpServer = "";
-    private String mcpPath = "";
+    private List<String> mcpServerIds = List.of();
     private final AtomicInteger turnMcpCalls = new AtomicInteger();
     private final AtomicInteger turnMcpErrors = new AtomicInteger();
+    private final Map<String, AtomicInteger> turnMcpCallsByServer = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, AtomicInteger> turnMcpErrorsByServer = new java.util.concurrent.ConcurrentHashMap<>();
     /** Shared registry: permission request id → decision future. */
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     /** Parallel tool execution (virtual threads are cheap to block). */
@@ -205,7 +207,7 @@ public class AgentV2Session {
 
     private String systemPrompt() {
         String prompt = AgentProtocol.systemPrompt(toolsEnabled);
-        if (toolsEnabled && !mcpServer.isBlank()) prompt += AgentProtocol.mcpPrompt(mcpServer);
+        if (!mcpServerIds.isEmpty()) prompt += AgentProtocol.mcpPrompt(mcpServerIds);
         return prompt;
     }
 
@@ -379,8 +381,9 @@ public class AgentV2Session {
         this.planning = s.planning();
         this.toolsEnabled = s.toolsEnabled();
         this.stickyFacts = s.stickyFacts();
-        this.mcpServer = s.mcpServer() == null ? "" : s.mcpServer().trim();
-        this.mcpPath = s.mcpPath() == null ? "" : s.mcpPath().trim();
+        this.mcpServerIds = s.mcpServerIds() == null ? List.of()
+                : s.mcpServerIds().stream().filter(Objects::nonNull).map(String::trim)
+                        .filter(v -> !v.isEmpty()).distinct().toList();
     }
 
     /**
@@ -469,6 +472,8 @@ public class AgentV2Session {
         lastPromptTokens = -1;
         turnMcpCalls.set(0);
         turnMcpErrors.set(0);
+        turnMcpCallsByServer.clear();
+        turnMcpErrorsByServer.clear();
         history.add(new Entry("user", userMessage));
         emitHistory("user", userMessage);
         emitTranscriptText("user", userMessage);
@@ -716,7 +721,8 @@ public class AgentV2Session {
                 List<AgentProtocol.ToolCall> calls = toolsEnabled
                         ? parsed.calls()
                         : parsed.calls().stream()
-                                .filter(c -> Set.of("update_plan", "complete_plan_step", "skip_plan_step", "transition_task", "ask_user", "ask_user_choice").contains(c.tool()))
+                                .filter(c -> Set.of("update_plan", "complete_plan_step", "skip_plan_step", "transition_task", "ask_user", "ask_user_choice").contains(c.tool())
+                                        || ("mcp_call".equals(c.tool()) && !mcpServerIds.isEmpty()))
                                 .toList();
                 if (calls.size() == 1 && Set.of("ask_user", "ask_user_choice").contains(calls.get(0).tool())) {
                     AgentProtocol.ToolCall ask = calls.get(0);
@@ -1381,8 +1387,10 @@ public class AgentV2Session {
         }
 
         if ("mcp_call".equals(call.tool())) {
-            if (mcpServer.isBlank()) {
-                return new AgentTools.ToolResult(false, "MCP не выбран в настройках агента.");
+            String server = call.args().path("server").asText("");
+            if (!mcpServerIds.contains(server)) {
+                return new AgentTools.ToolResult(false,
+                        "MCP-сервер '" + server + "' не разрешён: отметьте его в настройках агента.");
             }
             if ("tools/list".equals(call.args().path("method").asText())) {
                 return executeMcp(call);
@@ -1451,7 +1459,8 @@ public class AgentV2Session {
             req.put("index", index);
             req.put("action", call.tool());
             req.put("file", "mcp_call".equals(call.tool())
-                    ? mcpServer + ": " + call.args().path("params").path("name").asText("")
+                    ? call.args().path("server").asText("") + ": "
+                            + call.args().path("params").path("name").asText("")
                     : call.args().path("name").asText(""));
             if (call.args().path("content").isTextual()) {
                 req.put("preview", abbreviate(call.args().path("content").asText(), 500));
@@ -1502,15 +1511,16 @@ public class AgentV2Session {
     }
 
     private AgentTools.ToolResult executeMcp(AgentProtocol.ToolCall call) {
+        String server = call.args().path("server").asText("");
         turnMcpCalls.incrementAndGet();
+        turnMcpCallsByServer.computeIfAbsent(server, ignored -> new AtomicInteger()).incrementAndGet();
         ObjectNode request = MAPPER.createObjectNode();
-        request.put("server", mcpServer);
-        request.put("path", mcpPath);
+        request.put("server", server);
         request.put("method", call.args().path("method").asText(""));
         request.set("params", call.args().path("params"));
         ObjectNode response;
         try {
-            response = mcpManager.call(mcpServer, mcpPath,
+            response = mcpManager.call(server,
                     call.args().path("method").asText(""), call.args().path("params"));
         } catch (Exception e) {
             response = MAPPER.createObjectNode();
@@ -1519,7 +1529,10 @@ public class AgentV2Session {
             response.put("durationMs", 0);
         }
         boolean ok = response.path("ok").asBoolean(false);
-        if (!ok) turnMcpErrors.incrementAndGet();
+        if (!ok) {
+            turnMcpErrors.incrementAndGet();
+            turnMcpErrorsByServer.computeIfAbsent(server, ignored -> new AtomicInteger()).incrementAndGet();
+        }
         String text = ok ? response.path("result").toString() : response.path("error").asText("Ошибка MCP");
         if (text.length() > 60_000) text = text.substring(0, 60_000) + "…[ответ MCP сокращён]";
         try {
@@ -2475,6 +2488,10 @@ public class AgentV2Session {
         stats.put("toolCalls", toolCalls);
         stats.put("mcpCalls", turnMcpCalls.get());
         stats.put("mcpErrors", turnMcpErrors.get());
+        ObjectNode mcpByServer = stats.putObject("mcpByServer");
+        turnMcpCallsByServer.forEach((server, count) -> mcpByServer.put(server, count.get()));
+        ObjectNode mcpErrorsByServer = stats.putObject("mcpErrorsByServer");
+        turnMcpErrorsByServer.forEach((server, count) -> mcpErrorsByServer.put(server, count.get()));
         ObjectNode done = MAPPER.createObjectNode();
         done.set("stats", stats);
         if (hasUsage) {

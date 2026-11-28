@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpServer;
 import ru.tionstudio.ai.advent.challenge.agent.AgentProtocol;
 import ru.tionstudio.ai.advent.challenge.agent.AgentTools;
 import ru.tionstudio.ai.advent.challenge.agent.mcp.McpManager;
+import ru.tionstudio.ai.advent.challenge.agent.mcp.McpServerStore;
 import ru.tionstudio.ai.advent.challenge.agent.v2.AgentV2Session;
 import ru.tionstudio.ai.advent.challenge.agent.v2.MemoryStore;
 import ru.tionstudio.ai.advent.challenge.config.AppConfig;
@@ -43,7 +44,7 @@ public class AgentV2Controller {
     private final List<AppConfig.ModelConfig> modelConfigs;
     private final LlmClient defaultClient;
     private final AgentTools tools;
-    private final McpManager mcpManager = new McpManager();
+    private final McpManager mcpManager;
     private final MemoryStore store;
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     private final Map<String, AgentV2Session> sessions = new ConcurrentHashMap<>();
@@ -58,6 +59,7 @@ public class AgentV2Controller {
         this.tools = tools;
         this.permissionRegistry = permissionRegistry;
         this.store = new MemoryStore(Path.of("settings.db"));
+        this.mcpManager = new McpManager(new McpServerStore(Path.of("settings.db")));
     }
 
     public void register(HttpServer server) {
@@ -79,13 +81,53 @@ public class AgentV2Controller {
         server.createContext("/api/v2/agent/mcp/status", this::handleMcpStatus);
         server.createContext("/api/v2/agent/mcp/connect", this::handleMcpConnect);
         server.createContext("/api/v2/agent/mcp/log", this::handleMcpLog);
+        server.createContext("/api/v2/agent/mcp/tools", this::handleMcpTools);
+        server.createContext("/api/v2/agent/mcp/servers", this::handleMcpServers);
+    }
+
+    private void handleMcpServers(HttpExchange exchange) throws IOException {
+        try {
+            String method = exchange.getRequestMethod();
+            if ("GET".equals(method)) {
+                ArrayNode items = MAPPER.createArrayNode();
+                for (JsonNode definition : mcpManager.registry().list()) {
+                    ObjectNode item = (ObjectNode) definition;
+                    try { item.set("status", mcpManager.status(item.path("id").asText())); }
+                    catch (Exception e) { item.put("statusError", e.getMessage()); }
+                    items.add(item);
+                }
+                sendJson(exchange, 200, MAPPER.createObjectNode().set("items", items));
+                return;
+            }
+            JsonNode body = readJson(exchange);
+            if ("POST".equals(method) || "PUT".equals(method)) {
+                sendJson(exchange, 200, mcpManager.save(body));
+                return;
+            }
+            if ("DELETE".equals(method)) {
+                mcpManager.delete(body.path("id").asText(""));
+                sendJson(exchange, 200, MAPPER.createObjectNode().put("ok", true));
+                return;
+            }
+            requireMethod(exchange, "GET");
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleMcpTools(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "GET")) return;
+            sendJson(exchange, 200, mcpManager.call(queryParam(exchange, "server"), "tools/list", MAPPER.createObjectNode()));
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, errorJson(e.getMessage()));
+        }
     }
 
     private void handleMcpStatus(HttpExchange exchange) throws IOException {
         try {
             if (!requireMethod(exchange, "GET")) return;
-            sendJson(exchange, 200, mcpManager.status(
-                    queryParam(exchange, "server"), queryParam(exchange, "path")));
+            sendJson(exchange, 200, mcpManager.status(queryParam(exchange, "server")));
         } catch (IllegalArgumentException e) {
             sendJson(exchange, 400, errorJson(e.getMessage()));
         }
@@ -95,8 +137,7 @@ public class AgentV2Controller {
         try {
             if (!requireMethod(exchange, "POST")) return;
             JsonNode body = readJson(exchange);
-            sendJson(exchange, 200, mcpManager.connect(
-                    body.path("server").asText(""), body.path("path").asText("")));
+            sendJson(exchange, 200, mcpManager.connect(body.path("server").asText("")));
         } catch (IllegalArgumentException e) {
             sendJson(exchange, 400, errorJson(e.getMessage()));
         }
@@ -150,6 +191,13 @@ public class AgentV2Controller {
                 sessions.remove(sid, running);
             }
             AgentV2Session session = sessionFor(sid, client);
+            List<String> mcpServerIds = new ArrayList<>();
+            for (JsonNode serverId : json.path("mcpServerIds")) {
+                if (serverId.isTextual() && !serverId.asText().isBlank()) mcpServerIds.add(serverId.asText());
+            }
+            if (mcpServerIds.isEmpty() && !json.path("mcpServer").asText("").isBlank()) {
+                mcpServerIds.add(json.path("mcpServer").asText());
+            }
             session.updateSettings(new AgentV2Session.Settings(
                     json.path("compression").asText("summary"),
                     json.path("contextMessages").asInt(20),
@@ -163,8 +211,7 @@ public class AgentV2Controller {
                     json.path("factsConsolidate").asInt(0),
                     json.path("tools").asBoolean(false),
                     json.path("stickyFacts").asBoolean(true),
-                    json.path("mcpServer").asText(""),
-                    json.path("mcpPath").asText("")));
+                    mcpServerIds));
             ObjectNode actionDetails = MAPPER.createObjectNode();
             actionDetails.put("model", client.model());
             actionDetails.put("message", abbreviate(message, 200));

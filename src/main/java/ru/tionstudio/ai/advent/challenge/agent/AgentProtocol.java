@@ -131,18 +131,20 @@ public class AgentProtocol {
                 """;
     }
 
-    /** Universal MCP proxy instructions; appended only when an MCP server is selected. */
-    public static String mcpPrompt(String server) {
+    /** Universal MCP proxy instructions; appended only when MCP servers are selected. */
+    public static String mcpPrompt(List<String> servers) {
         return """
 
-                Дополнительно доступен MCP-сервер %s через единственный универсальный инструмент:
-                14. mcp_call — выполнить MCP JSON-RPC запрос. Аргументы: {"method": string, "params": object}.
-                Сначала получи возможности сервера: {"tool":"mcp_call","args":{"method":"tools/list","params":{}}}.
+                Дополнительно доступны независимые MCP-серверы: %s.
+                14. mcp_call — выполнить MCP JSON-RPC запрос к ОДНОМУ из перечисленных серверов.
+                Аргументы: {"server": "id_сервера", "method": string, "params": object}. Поле server обязательно.
+                Сначала получи возможности нужного сервера: {"tool":"mcp_call","args":{"server":"%s","method":"tools/list","params":{}}}.
                 В ответе tools/list у каждого инструмента есть name, description и inputSchema.
-                Затем вызови нужный инструмент: {"tool":"mcp_call","args":{"method":"tools/call","params":{"name":"имя_из_tools/list","arguments":{...}}}}.
-                Используй только имена из фактического tools/list и соблюдай inputSchema. Не выдумывай результаты MCP.
+                Затем вызови нужный инструмент ТОГО ЖЕ сервера: {"tool":"mcp_call","args":{"server":"%s","method":"tools/call","params":{"name":"имя_из_tools/list","arguments":{...}}}}.
+                Не переноси имена инструментов между серверами. Используй только имена из фактического tools/list и соблюдай inputSchema. Не выдумывай результаты MCP.
+                Независимые вызовы разных серверов можно выполнять параллельно. Ошибка одного сервера не отключает остальные.
                 Для чтения новых схем повторяй tools/list только при необходимости. Изменяющие операции требуют подтверждения пользователя.
-                """.formatted(server);
+                """.formatted(String.join(", ", servers), servers.get(0), servers.get(0));
     }
 
     /**
@@ -565,6 +567,9 @@ public class AgentProtocol {
                 return null;
             }
             case "mcp_call" -> {
+                if (args.path("server").asText("").isBlank()) {
+                    return "Поле 'server' обязательно: укажите ID одного из отмеченных MCP-серверов.";
+                }
                 String method = args.path("method").asText("");
                 if (!Set.of("tools/list", "tools/call").contains(method)) {
                     return "mcp_call поддерживает method=tools/list или tools/call.";
