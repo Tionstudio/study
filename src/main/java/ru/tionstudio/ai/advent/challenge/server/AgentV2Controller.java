@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import ru.tionstudio.ai.advent.challenge.agent.AgentProtocol;
 import ru.tionstudio.ai.advent.challenge.agent.AgentTools;
+import ru.tionstudio.ai.advent.challenge.agent.mcp.McpManager;
 import ru.tionstudio.ai.advent.challenge.agent.v2.AgentV2Session;
 import ru.tionstudio.ai.advent.challenge.agent.v2.MemoryStore;
 import ru.tionstudio.ai.advent.challenge.config.AppConfig;
@@ -42,6 +43,7 @@ public class AgentV2Controller {
     private final List<AppConfig.ModelConfig> modelConfigs;
     private final LlmClient defaultClient;
     private final AgentTools tools;
+    private final McpManager mcpManager = new McpManager();
     private final MemoryStore store;
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     private final Map<String, AgentV2Session> sessions = new ConcurrentHashMap<>();
@@ -73,6 +75,51 @@ public class AgentV2Controller {
         server.createContext("/api/v2/agent/actionlog", this::handleActionLog);
         server.createContext("/api/v2/agent/action", this::handleAction);
         server.createContext("/api/v2/agent/analyze", this::handleAnalyze);
+        server.createContext("/api/v2/agent/mcp/github/stdio", this::handleGitHubMcpStdio);
+        server.createContext("/api/v2/agent/mcp/status", this::handleMcpStatus);
+        server.createContext("/api/v2/agent/mcp/connect", this::handleMcpConnect);
+        server.createContext("/api/v2/agent/mcp/log", this::handleMcpLog);
+    }
+
+    private void handleMcpStatus(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "GET")) return;
+            sendJson(exchange, 200, mcpManager.status(
+                    queryParam(exchange, "server"), queryParam(exchange, "path")));
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleMcpConnect(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "POST")) return;
+            JsonNode body = readJson(exchange);
+            sendJson(exchange, 200, mcpManager.connect(
+                    body.path("server").asText(""), body.path("path").asText("")));
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleMcpLog(HttpExchange exchange) throws IOException {
+        if (!requireMethod(exchange, "GET")) return;
+        ArrayNode items = MAPPER.createArrayNode();
+        for (JsonNode item : store.llmLogs(dialogOrCurrent(exchange))) {
+            if ("mcp".equals(item.path("kind").asText())) items.add(item);
+        }
+        sendJson(exchange, 200, MAPPER.createObjectNode().set("items", items));
+    }
+
+    private void handleGitHubMcpStdio(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "POST")) return;
+            ObjectNode result = new GitHubMcpStdioClient().check();
+            sendJson(exchange, 200, result);
+        } catch (Exception e) {
+            LOG.log(Level.WARNING, "GitHub MCP stdio check failed", e);
+            sendQuietly(exchange, 500, errorJson("Не удалось выполнить проверку GitHub MCP: " + e.getMessage()));
+        }
     }
 
     private void handleChat(HttpExchange exchange) throws IOException {
@@ -115,7 +162,9 @@ public class AgentV2Controller {
                     json.path("factsMax").asInt(50),
                     json.path("factsConsolidate").asInt(0),
                     json.path("tools").asBoolean(false),
-                    json.path("stickyFacts").asBoolean(true)));
+                    json.path("stickyFacts").asBoolean(true),
+                    json.path("mcpServer").asText(""),
+                    json.path("mcpPath").asText("")));
             ObjectNode actionDetails = MAPPER.createObjectNode();
             actionDetails.put("model", client.model());
             actionDetails.put("message", abbreviate(message, 200));
@@ -165,7 +214,7 @@ public class AgentV2Controller {
             // Read-only history/memory requests must not replace the selected main model.
             return existing;
         }
-        AgentV2Session session = new AgentV2Session(sid, client, tools, store, permissionRegistry);
+        AgentV2Session session = new AgentV2Session(sid, client, tools, store, permissionRegistry, mcpManager);
         session.setContextWindow(contextWindow(client));
         session.setTranscriptListener(new AgentV2Session.TranscriptListener() {
             @Override

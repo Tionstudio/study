@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import ru.tionstudio.ai.advent.challenge.agent.AgentProtocol;
 import ru.tionstudio.ai.advent.challenge.agent.AgentTools;
+import ru.tionstudio.ai.advent.challenge.agent.mcp.McpManager;
 import ru.tionstudio.ai.advent.challenge.llm.LlmClient;
 
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -68,7 +70,8 @@ public class AgentV2Session {
                            int maxToolCalls, boolean planning,
                            int summaryKeep, int summaryEvery, int slidingMessages,
                            int stickyKeep, int factsMax, int factsConsolidateEvery,
-                           boolean toolsEnabled, boolean stickyFacts) {
+                           boolean toolsEnabled, boolean stickyFacts,
+                           String mcpServer, String mcpPath) {
     }
 
     private record Entry(String role, String content) {
@@ -93,6 +96,11 @@ public class AgentV2Session {
     private final String id;
     private final LlmClient client;
     private final AgentTools tools;
+    private final McpManager mcpManager;
+    private String mcpServer = "";
+    private String mcpPath = "";
+    private final AtomicInteger turnMcpCalls = new AtomicInteger();
+    private final AtomicInteger turnMcpErrors = new AtomicInteger();
     /** Shared registry: permission request id → decision future. */
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     /** Parallel tool execution (virtual threads are cheap to block). */
@@ -177,12 +185,14 @@ public class AgentV2Session {
 
     public AgentV2Session(String id, LlmClient client, AgentTools tools,
                         MemoryStore dialogStore,
-                        Map<String, CompletableFuture<Boolean>> permissionRegistry) {
+                        Map<String, CompletableFuture<Boolean>> permissionRegistry,
+                        McpManager mcpManager) {
         this.id = id;
         this.client = client;
         this.tools = tools;
         this.dialogStore = dialogStore;
         this.permissionRegistry = permissionRegistry;
+        this.mcpManager = mcpManager;
     }
 
     public String id() {
@@ -193,11 +203,17 @@ public class AgentV2Session {
         return client.model();
     }
 
+    private String systemPrompt() {
+        String prompt = AgentProtocol.systemPrompt(toolsEnabled);
+        if (toolsEnabled && !mcpServer.isBlank()) prompt += AgentProtocol.mcpPrompt(mcpServer);
+        return prompt;
+    }
+
     /** Complete inspector snapshot: all three layers plus the latest token estimate. */
     public ObjectNode memorySnapshot() {
         ObjectNode root = MAPPER.createObjectNode();
         String invariantPrompt = dialogStore.invariantPrompt();
-        root.put("systemPrompt", AgentProtocol.systemPrompt(toolsEnabled)
+        root.put("systemPrompt", systemPrompt()
                 + (invariantPrompt.isEmpty() ? "" : "\n" + invariantPrompt));
         root.set("invariants", dialogStore.invariants(false));
         root.set("invariantHistory", dialogStore.invariantHistory(50));
@@ -363,6 +379,8 @@ public class AgentV2Session {
         this.planning = s.planning();
         this.toolsEnabled = s.toolsEnabled();
         this.stickyFacts = s.stickyFacts();
+        this.mcpServer = s.mcpServer() == null ? "" : s.mcpServer().trim();
+        this.mcpPath = s.mcpPath() == null ? "" : s.mcpPath().trim();
     }
 
     /**
@@ -449,6 +467,8 @@ public class AgentV2Session {
         activeLlmConnection = null;
         turnStartNanos = System.nanoTime();
         lastPromptTokens = -1;
+        turnMcpCalls.set(0);
+        turnMcpErrors.set(0);
         history.add(new Entry("user", userMessage));
         emitHistory("user", userMessage);
         emitTranscriptText("user", userMessage);
@@ -776,6 +796,30 @@ public class AgentV2Session {
                                     + "Не выдавай JSON вызова инструмента; дайте ответ обычным текстом.";
                     history.add(new Entry("tool", feedback));
                     emitHistory("tool", feedback);
+                    continue;
+                }
+                if (calls.isEmpty() && reply.isBlank()) {
+                    // An empty completion is not a final answer. In particular,
+                    // never persist it as an assistant message: OpenAI-compatible
+                    // APIs reject empty assistant content on the next request.
+                    brokenReplies++;
+                    String feedback = "[пустой ответ модели]: Модель не вернула ни текста, ни вызова инструмента. "
+                            + "Продолжи текущий шаг: вызови нужный инструмент строго одним JSON-объектом "
+                            + "или дайте непустой финальный ответ.";
+                    history.add(new Entry("tool", feedback));
+                    emitHistory("tool", feedback);
+                    LOG.warning("Agent session " + id + ": empty model reply, attempt "
+                            + brokenReplies + "/" + MAX_BROKEN_REPLIES);
+                    if (brokenReplies >= MAX_BROKEN_REPLIES) {
+                        ObjectNode note = MAPPER.createObjectNode();
+                        note.put("text", "Модель " + MAX_BROKEN_REPLIES
+                                + " раз(а) подряд вернула пустой ответ — ход завершён. Попробуйте повторить запрос.");
+                        listener.on("note", note);
+                        emitTranscript("note", note);
+                        emitDone(listener, totalPrompt, totalCompletion, hasUsage,
+                                llmCalls, totalToolCalls, false, lastCallCompletion);
+                        return;
+                    }
                     continue;
                 }
                 if (calls.isEmpty()) {
@@ -1336,6 +1380,15 @@ public class AgentV2Session {
             return new AgentTools.ToolResult(false, "Вызов отклонён валидацией: " + validationError);
         }
 
+        if ("mcp_call".equals(call.tool())) {
+            if (mcpServer.isBlank()) {
+                return new AgentTools.ToolResult(false, "MCP не выбран в настройках агента.");
+            }
+            if ("tools/list".equals(call.args().path("method").asText())) {
+                return executeMcp(call);
+            }
+        }
+
         if ("transition_task".equals(call.tool())) {
             MemoryStore.TransitionResult transition = dialogStore.transitionTask(id,
                     call.args().path("stage").asText(""), call.args().path("step").asText(""),
@@ -1387,7 +1440,7 @@ public class AgentV2Session {
             return progress;
         }
 
-        if (AgentTools.requiresPermission(call.tool())) {
+        if (AgentTools.requiresPermission(call.tool()) || isMcpWrite(call)) {
             String requestId = UUID.randomUUID().toString();
             CompletableFuture<Boolean> decision = new CompletableFuture<>();
             permissionRegistry.put(requestId, decision);
@@ -1397,7 +1450,9 @@ public class AgentV2Session {
             req.put("id", requestId);
             req.put("index", index);
             req.put("action", call.tool());
-            req.put("file", call.args().path("name").asText(""));
+            req.put("file", "mcp_call".equals(call.tool())
+                    ? mcpServer + ": " + call.args().path("params").path("name").asText("")
+                    : call.args().path("name").asText(""));
             if (call.args().path("content").isTextual()) {
                 req.put("preview", abbreviate(call.args().path("content").asText(), 500));
             }
@@ -1433,6 +1488,7 @@ public class AgentV2Session {
         if (!awaitPauseIfRequested(listener)) {
             return new AgentTools.ToolResult(false, "Выполнение прервано после разрешения, до запуска инструмента.");
         }
+        if ("mcp_call".equals(call.tool())) return executeMcp(call);
         try {
             return tools.execute(call.tool(),
                     call.args().path("name").asText(null),
@@ -1443,6 +1499,43 @@ public class AgentV2Session {
             return new AgentTools.ToolResult(false,
                     "Инструмент завершился с ошибкой: " + e.getMessage());
         }
+    }
+
+    private AgentTools.ToolResult executeMcp(AgentProtocol.ToolCall call) {
+        turnMcpCalls.incrementAndGet();
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("server", mcpServer);
+        request.put("path", mcpPath);
+        request.put("method", call.args().path("method").asText(""));
+        request.set("params", call.args().path("params"));
+        ObjectNode response;
+        try {
+            response = mcpManager.call(mcpServer, mcpPath,
+                    call.args().path("method").asText(""), call.args().path("params"));
+        } catch (Exception e) {
+            response = MAPPER.createObjectNode();
+            response.put("ok", false);
+            response.put("error", e.getMessage());
+            response.put("durationMs", 0);
+        }
+        boolean ok = response.path("ok").asBoolean(false);
+        if (!ok) turnMcpErrors.incrementAndGet();
+        String text = ok ? response.path("result").toString() : response.path("error").asText("Ошибка MCP");
+        if (text.length() > 60_000) text = text.substring(0, 60_000) + "…[ответ MCP сокращён]";
+        try {
+            dialogStore.logLlm(id, "mcp", request.toString(), response.toString(),
+                    "", "{}", "{}", response.path("durationMs").asLong());
+        } catch (Exception e) {
+            LOG.log(Level.WARNING, "Failed to persist MCP log", e);
+        }
+        return new AgentTools.ToolResult(ok, text);
+    }
+
+    private static boolean isMcpWrite(AgentProtocol.ToolCall call) {
+        if (!"mcp_call".equals(call.tool())
+                || !"tools/call".equals(call.args().path("method").asText())) return false;
+        String name = call.args().path("params").path("name").asText("").toLowerCase(java.util.Locale.ROOT);
+        return name.matches(".*(create|update|delete|push|merge|close|reopen|dispatch|fork|star|follow|add|remove|submit|resolve|rename|write|run|set).*");
     }
 
     /**
@@ -1604,7 +1697,7 @@ public class AgentV2Session {
         List<Entry> window = historyWindow();
         List<LlmClient.Message> messages = new ArrayList<>(window.size() + 4);
         String invariantPrompt = dialogStore.invariantPrompt();
-        String system = AgentProtocol.systemPrompt(toolsEnabled)
+        String system = systemPrompt()
                 + (invariantPrompt.isEmpty() ? "" : "\n" + invariantPrompt);
         String longTerm = "[LONG-TERM — конфиг агента, передаётся целиком]\n"
                 + dialogStore.dialogAgentConfig(id).toString();
@@ -1700,6 +1793,11 @@ public class AgentV2Session {
     private static List<LlmClient.Message> normalizeRoles(List<LlmClient.Message> messages) {
         List<LlmClient.Message> out = new ArrayList<>(messages.size());
         for (LlmClient.Message m : messages) {
+            // Also filters empty assistant entries already persisted by older
+            // versions, so existing dialogs can continue without manual repair.
+            if (!"system".equals(m.role()) && (m.content() == null || m.content().isBlank())) {
+                continue;
+            }
             if (!"system".equals(m.role()) && !out.isEmpty()
                     && out.get(out.size() - 1).role().equals(m.role())) {
                 LlmClient.Message last = out.get(out.size() - 1);
@@ -2375,6 +2473,8 @@ public class AgentV2Session {
         }
         stats.put("llmCalls", llmCalls);
         stats.put("toolCalls", toolCalls);
+        stats.put("mcpCalls", turnMcpCalls.get());
+        stats.put("mcpErrors", turnMcpErrors.get());
         ObjectNode done = MAPPER.createObjectNode();
         done.set("stats", stats);
         if (hasUsage) {

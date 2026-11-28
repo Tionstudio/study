@@ -41,7 +41,8 @@ public class AgentProtocol {
     private static final Set<String> TOOLS = Set.of(
             "get_system_time", "list_files", "read_file",
             "write_file", "append_file", "delete_file", "calculate",
-            "update_plan", "complete_plan_step", "skip_plan_step", "transition_task", "ask_user", "ask_user_choice");
+            "update_plan", "complete_plan_step", "skip_plan_step", "transition_task", "ask_user", "ask_user_choice",
+            "mcp_call");
 
     /** Hard cap on the number of tool calls accepted in a single reply. */
     public static final int MAX_CALLS_PER_REPLY = 5;
@@ -128,6 +129,20 @@ public class AgentProtocol {
                 - Финальный ответ пользователю давай обычным текстом (НЕ JSON).
                 - Если пользователь запретил операцию или инструмент вернул ошибку, не повторяй её без изменений — объясни ситуацию или предложи другой путь.
                 """;
+    }
+
+    /** Universal MCP proxy instructions; appended only when an MCP server is selected. */
+    public static String mcpPrompt(String server) {
+        return """
+
+                Дополнительно доступен MCP-сервер %s через единственный универсальный инструмент:
+                14. mcp_call — выполнить MCP JSON-RPC запрос. Аргументы: {"method": string, "params": object}.
+                Сначала получи возможности сервера: {"tool":"mcp_call","args":{"method":"tools/list","params":{}}}.
+                В ответе tools/list у каждого инструмента есть name, description и inputSchema.
+                Затем вызови нужный инструмент: {"tool":"mcp_call","args":{"method":"tools/call","params":{"name":"имя_из_tools/list","arguments":{...}}}}.
+                Используй только имена из фактического tools/list и соблюдай inputSchema. Не выдумывай результаты MCP.
+                Для чтения новых схем повторяй tools/list только при необходимости. Изменяющие операции требуют подтверждения пользователя.
+                """.formatted(server);
     }
 
     /**
@@ -546,6 +561,27 @@ public class AgentProtocol {
                 }
                 if (!expr.asText().matches("[0-9+\\-*/%^().\\s]+")) {
                     return "В выражении допустимы только цифры, + - * / % ^ , скобки и пробелы.";
+                }
+                return null;
+            }
+            case "mcp_call" -> {
+                String method = args.path("method").asText("");
+                if (!Set.of("tools/list", "tools/call").contains(method)) {
+                    return "mcp_call поддерживает method=tools/list или tools/call.";
+                }
+                if (!args.path("params").isObject()) {
+                    return "Поле 'params' обязательно и должно быть объектом.";
+                }
+                if ("tools/call".equals(method)
+                        && args.path("params").path("name").asText("").isBlank()) {
+                    return "Для tools/call укажите params.name из результата tools/list.";
+                }
+                if (!args.path("params").path("arguments").isMissingNode()
+                        && !args.path("params").path("arguments").isObject()) {
+                    return "Поле params.arguments должно быть объектом.";
+                }
+                if (args.toString().length() > 100_000) {
+                    return "Слишком большой MCP-запрос (максимум 100000 символов).";
                 }
                 return null;
             }
