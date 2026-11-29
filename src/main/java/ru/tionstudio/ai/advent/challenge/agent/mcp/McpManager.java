@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 public final class McpManager {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final long REQUEST_TIMEOUT_MS = 30_000;
+    private static final long TOOLS_CACHE_TTL_MS = TimeUnit.MINUTES.toMillis(5);
     private final McpServerStore store;
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
 
@@ -89,8 +90,15 @@ public final class McpManager {
         synchronized (connection) {
             long started = System.nanoTime();
             try {
-                connection.ensureConnected();
-                JsonNode result = connection.request(method, params == null ? MAPPER.createObjectNode() : params);
+                JsonNode cached = connection.cachedTools(method);
+                JsonNode result;
+                if (cached != null) {
+                    result = cached;
+                } else {
+                    connection.ensureConnected();
+                    result = connection.request(method, params == null ? MAPPER.createObjectNode() : params);
+                    connection.cacheTools(method, result);
+                }
                 ObjectNode response = connection.status();
                 boolean isError = result.path("isError").asBoolean(false);
                 response.put("ok", !isError);
@@ -100,9 +108,12 @@ public final class McpManager {
                     response.put("error", error.isBlank()
                             ? "MCP-инструмент завершился с ошибкой без описания." : error);
                 }
+                response.put("cached", cached != null);
+                if ("tools/call".equals(method) && isError) connection.invalidateToolsCache();
                 response.put("durationMs", (System.nanoTime() - started) / 1_000_000);
                 return response;
             } catch (Exception e) {
+                if ("tools/call".equals(method)) connection.invalidateToolsCache();
                 connection.fail(e);
                 ObjectNode response = connection.status();
                 response.put("ok", false);
@@ -204,9 +215,31 @@ public final class McpManager {
         private String lastError = "";
         private String serverName = "";
         private String serverVersion = "";
+        private JsonNode cachedTools;
+        private long cachedToolsAtMs;
 
         private Connection(ObjectNode definition) {
             this.definition = definition.deepCopy();
+        }
+
+        private JsonNode cachedTools(String method) {
+            if (!"tools/list".equals(method) || cachedTools == null) return null;
+            if (System.currentTimeMillis() - cachedToolsAtMs >= TOOLS_CACHE_TTL_MS) {
+                invalidateToolsCache();
+                return null;
+            }
+            return cachedTools.deepCopy();
+        }
+
+        private void cacheTools(String method, JsonNode result) {
+            if (!"tools/list".equals(method) || result == null || result.isMissingNode()) return;
+            cachedTools = result.deepCopy();
+            cachedToolsAtMs = System.currentTimeMillis();
+        }
+
+        private void invalidateToolsCache() {
+            cachedTools = null;
+            cachedToolsAtMs = 0;
         }
 
         private void ensureConnected() throws IOException, InterruptedException {
@@ -454,6 +487,7 @@ public final class McpManager {
 
         private void closeTransport() {
             initialized = false;
+            invalidateToolsCache();
             Process current = process;
             if (current != null) {
                 boolean docker = "docker-stdio".equals(definition.path("transport").asText());

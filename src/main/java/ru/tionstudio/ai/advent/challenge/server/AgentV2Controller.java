@@ -10,8 +10,10 @@ import ru.tionstudio.ai.advent.challenge.agent.AgentProtocol;
 import ru.tionstudio.ai.advent.challenge.agent.AgentTools;
 import ru.tionstudio.ai.advent.challenge.agent.mcp.McpManager;
 import ru.tionstudio.ai.advent.challenge.agent.mcp.McpServerStore;
+import ru.tionstudio.ai.advent.challenge.agent.v2.AgentScheduler;
 import ru.tionstudio.ai.advent.challenge.agent.v2.AgentV2Session;
 import ru.tionstudio.ai.advent.challenge.agent.v2.MemoryStore;
+import ru.tionstudio.ai.advent.challenge.agent.v2.ScheduleStore;
 import ru.tionstudio.ai.advent.challenge.config.AppConfig;
 import ru.tionstudio.ai.advent.challenge.llm.LlmClient;
 
@@ -21,6 +23,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +49,8 @@ public class AgentV2Controller {
     private final AgentTools tools;
     private final McpManager mcpManager;
     private final MemoryStore store;
+    private final ScheduleStore scheduleStore;
+    private final AgentScheduler scheduler;
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     private final Map<String, AgentV2Session> sessions = new ConcurrentHashMap<>();
 
@@ -60,6 +65,9 @@ public class AgentV2Controller {
         this.permissionRegistry = permissionRegistry;
         this.store = new MemoryStore(Path.of("settings.db"));
         this.mcpManager = new McpManager(new McpServerStore(Path.of("settings.db")));
+        this.scheduleStore = new ScheduleStore(Path.of("settings.db"));
+        this.scheduler = new AgentScheduler(scheduleStore, this::runScheduled);
+        this.scheduler.start();
     }
 
     public void register(HttpServer server) {
@@ -67,7 +75,12 @@ public class AgentV2Controller {
         server.createContext("/api/v2/agent/control", this::handleControl);
         server.createContext("/api/v2/agent/history", this::handleHistory);
         server.createContext("/api/v2/agent/dialog/new", this::handleNewDialog);
+        server.createContext("/api/v2/agent/dialog/settings", this::handleDialogSettings);
         server.createContext("/api/v2/agent/dialog/profile", this::handleDialogProfile);
+        server.createContext("/api/v2/agent/schedule/runs", this::handleScheduleRuns);
+        server.createContext("/api/v2/agent/schedule/updates", this::handleScheduleUpdates);
+        server.createContext("/api/v2/agent/schedule/run", this::handleScheduleRun);
+        server.createContext("/api/v2/agent/schedule", this::handleSchedule);
         server.createContext("/api/v2/agent/profiles", this::handleProfiles);
         server.createContext("/api/v2/agent/invariants", this::handleInvariants);
         server.createContext("/api/v2/agent/memory", this::handleMemory);
@@ -191,27 +204,8 @@ public class AgentV2Controller {
                 sessions.remove(sid, running);
             }
             AgentV2Session session = sessionFor(sid, client);
-            List<String> mcpServerIds = new ArrayList<>();
-            for (JsonNode serverId : json.path("mcpServerIds")) {
-                if (serverId.isTextual() && !serverId.asText().isBlank()) mcpServerIds.add(serverId.asText());
-            }
-            if (mcpServerIds.isEmpty() && !json.path("mcpServer").asText("").isBlank()) {
-                mcpServerIds.add(json.path("mcpServer").asText());
-            }
-            session.updateSettings(new AgentV2Session.Settings(
-                    json.path("compression").asText("summary"),
-                    json.path("contextMessages").asInt(20),
-                    json.path("maxToolCalls").asInt(5),
-                    json.path("planning").asBoolean(false),
-                    json.path("summaryKeep").asInt(5),
-                    json.path("summaryEvery").asInt(10),
-                    json.path("slidingMessages").asInt(30),
-                    json.path("stickyKeep").asInt(20),
-                    json.path("factsMax").asInt(50),
-                    json.path("factsConsolidate").asInt(0),
-                    json.path("tools").asBoolean(false),
-                    json.path("stickyFacts").asBoolean(true),
-                    mcpServerIds));
+            applySettings(session, json);
+            store.saveDialogSettings(sid, json);
             ObjectNode actionDetails = MAPPER.createObjectNode();
             actionDetails.put("model", client.model());
             actionDetails.put("message", abbreviate(message, 200));
@@ -253,6 +247,166 @@ public class AgentV2Controller {
             LOG.log(Level.SEVERE, "Agent v2 chat failed", e);
             sendQuietly(exchange, 500, errorJson("Agent v2 request failed: " + e.getMessage()));
         }
+    }
+
+    private void applySettings(AgentV2Session session, JsonNode json) {
+        List<String> mcpServerIds = new ArrayList<>();
+        for (JsonNode serverId : json.path("mcpServerIds")) {
+            if (serverId.isTextual() && !serverId.asText().isBlank()) mcpServerIds.add(serverId.asText());
+        }
+        if (mcpServerIds.isEmpty() && !json.path("mcpServer").asText("").isBlank()) {
+            mcpServerIds.add(json.path("mcpServer").asText());
+        }
+        session.updateSettings(new AgentV2Session.Settings(
+                json.path("compression").asText("summary"),
+                json.path("contextMessages").asInt(20),
+                json.path("maxToolCalls").asInt(5),
+                json.path("planning").asBoolean(false),
+                json.path("summaryKeep").asInt(5),
+                json.path("summaryEvery").asInt(10),
+                json.path("slidingMessages").asInt(30),
+                json.path("stickyKeep").asInt(20),
+                json.path("factsMax").asInt(50),
+                json.path("factsConsolidate").asInt(0),
+                json.path("tools").asBoolean(false),
+                json.path("stickyFacts").asBoolean(true),
+                mcpServerIds));
+    }
+
+    private static ObjectNode scheduledSettings(JsonNode stored, ObjectNode task) {
+        boolean chatSettings = task.path("useChatSettings").asBoolean(false);
+        boolean compression = task.path("useCompression").asBoolean(false);
+        ObjectNode effective = MAPPER.createObjectNode();
+        if (chatSettings) {
+            effective = stored.deepCopy();
+        } else {
+            effective.put("compression", "none").put("contextMessages", 20).put("maxToolCalls", 5)
+                    .put("planning", false).put("summaryKeep", 5).put("summaryEvery", 10)
+                    .put("slidingMessages", 30).put("stickyKeep", 20).put("factsMax", 50)
+                    .put("factsConsolidate", 0).put("tools", false);
+            effective.putArray("mcpServerIds");
+            if (compression) {
+                for (String key : List.of("contextMessages", "summaryKeep", "summaryEvery", "slidingMessages", "stickyKeep")) {
+                    if (stored.has(key)) effective.set(key, stored.get(key));
+                }
+                effective.put("compression", stored.path("compression").asText("none"));
+            }
+            if (task.path("useFacts").asBoolean(false) && stored.has("factsMax")) {
+                effective.set("factsMax", stored.get("factsMax"));
+            }
+        }
+        // Scheduled execution policies are independent from chat-context switches:
+        // a positive limit enables that capability, auto-approve only controls writes.
+        effective.put("tools", task.path("toolCallLimit").asInt(0) > 0);
+        if (task.path("mcpCallLimit").asInt(0) > 0 && stored.has("mcpServerIds")) {
+            effective.set("mcpServerIds", stored.get("mcpServerIds").deepCopy());
+        } else if (task.path("mcpCallLimit").asInt(0) <= 0) {
+            effective.putArray("mcpServerIds");
+        }
+        effective.put("maxToolCalls", Math.max(1,
+                task.path("toolCallLimit").asInt(0) + task.path("mcpCallLimit").asInt(0)));
+        if (!compression) effective.put("compression", "none");
+        effective.put("stickyFacts", task.path("useFacts").asBoolean(false));
+        return effective;
+    }
+
+    private AgentScheduler.Result runScheduled(ObjectNode task, ObjectNode run) throws Exception {
+        String sid = task.path("dialogId").asText("");
+        if (!store.dialogExists(sid)) throw new IllegalArgumentException("Чат запланированной задачи не найден: " + sid);
+        ObjectNode settings = store.dialogSettings(sid);
+        ObjectNode effectiveSettings = scheduledSettings(settings, task);
+        if (task.path("mcpCallLimit").asInt(0) > 0 && effectiveSettings.path("mcpServerIds").isEmpty()) {
+            throw new IllegalArgumentException("Для задачи разрешены MCP-вызовы, но в чате не выбран ни один MCP-сервер. "
+                    + "Выберите MCP, обновите страницу и повторите проверку.");
+        }
+        LlmClient client = task.path("useChatSettings").asBoolean(false)
+                ? resolveClient(settings.path("model").asText("")) : defaultClient;
+        if (client == null) throw new IllegalArgumentException("Модель чата больше недоступна.");
+        AgentV2Session existing = sessions.get(sid);
+        if (existing != null && !existing.model().equals(client.model())) {
+            existing.abort();
+            sessions.remove(sid, existing);
+        }
+        AgentV2Session session = sessionFor(sid, client);
+        ArrayNode events = MAPPER.createArrayNode();
+        StringBuilder reply = new StringBuilder();
+        String[] status = {"success"};
+        String[] error = {""};
+        boolean showInChat = "chat".equals(task.path("resultDelivery").asText("chat"));
+        ObjectNode technical = MAPPER.createObjectNode()
+                .put("taskId", task.path("id").asText()).put("runId", run.path("id").asText())
+                .put("taskName", task.path("name").asText("Запланированная задача"))
+                .put("trigger", run.path("trigger").asText("schedule"))
+                .put("status", "running").put("toolCalls", 0).put("mcpCalls", 0);
+        technical.set("events", events);
+        long technicalEntryId = showInChat
+                ? store.appendEntry(sid, "scheduled_run", technical.toString()) : -1;
+        synchronized (session) {
+            applySettings(session, effectiveSettings);
+            session.beginScheduledRun(task.path("autoApproveTools").asBoolean(false),
+                    task.path("toolCallLimit").asInt(0), task.path("autoApproveMcp").asBoolean(false),
+                    task.path("mcpCallLimit").asInt(0), task.path("useHistory").asBoolean(false),
+                    task.path("useMemory").asBoolean(false), task.path("reasoningEffort").asText("default"));
+            // A scheduled run must not stream planning, reasoning, validation and
+            // tool events into the interactive transcript. Its final summary is
+            // persisted explicitly below when resultDelivery=chat.
+            session.setPersistenceEnabled(false);
+            try {
+                session.runTurn(task.path("prompt").asText(""), (event, data) -> {
+                    if (events.size() < 200) {
+                        ObjectNode item = events.addObject();
+                        item.put("event", event);
+                        item.set("data", data);
+                    }
+                    switch (event) {
+                        case "reply" -> reply.append(data.path("text").asText(""));
+                        case "waiting_user" -> status[0] = "waiting_input";
+                        case "error" -> {
+                            status[0] = "error";
+                            error[0] = data.path("message").asText(data.path("error").asText(data.toString()));
+                        }
+                        default -> { }
+                    }
+                });
+            } catch (Exception e) {
+                status[0] = "error";
+                error[0] = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (events.size() < 200) {
+                    ObjectNode item = events.addObject();
+                    item.put("event", "error");
+                    item.putObject("data").put("error", error[0]);
+                }
+                LOG.log(Level.WARNING, "Scheduled task execution failed: " + task.path("id").asText(), e);
+            } finally {
+                session.endScheduledRun();
+                session.setPersistenceEnabled(true);
+            }
+        }
+        String response = reply.toString();
+        int toolCalls = session.scheduledToolCalls();
+        int mcpCalls = session.scheduledMcpCalls();
+        if (showInChat) {
+            ObjectNode userHistory = MAPPER.createObjectNode().put("role", "user").put("content", task.path("prompt").asText(""));
+            store.appendEntry(sid, "history", userHistory.toString());
+            if (!response.isBlank()) {
+                store.appendEntry(sid, "history", MAPPER.createObjectNode()
+                        .put("role", "assistant").put("content", response).toString());
+            }
+            technical.put("status", status[0]).put("toolCalls", toolCalls).put("mcpCalls", mcpCalls)
+                    .put("response", response);
+            store.updateEntry(technicalEntryId, sid, technical.toString());
+            if (!response.isBlank()) {
+                store.appendEntry(sid, "assistant", MAPPER.createObjectNode().put("text", response)
+                        .put("scheduledRunId", run.path("id").asText()).toString());
+            } else if (!error[0].isBlank()) {
+                store.appendEntry(sid, "note", MAPPER.createObjectNode()
+                        .put("text", "Запланированная задача: " + error[0]).toString());
+            }
+        }
+        store.logAction(sid, "scheduled_run", MAPPER.createObjectNode()
+                .put("taskId", task.path("id").asText()).put("runId", run.path("id").asText())
+                .put("trigger", run.path("trigger").asText()).put("status", status[0]).toString());
+        return new AgentScheduler.Result(status[0], response, error[0], events, toolCalls, mcpCalls);
     }
 
     private AgentV2Session sessionFor(String sid, LlmClient client) {
@@ -360,6 +514,7 @@ public class AgentV2Controller {
                         continue;
                     }
                     ObjectNode item = entries.addObject();
+                    item.put("id", e.id());
                     item.put("kind", e.kind());
                     item.set("payload", MAPPER.readTree(e.payload()));
                 }
@@ -375,10 +530,144 @@ public class AgentV2Controller {
         }
     }
 
+    private void handleDialogSettings(HttpExchange exchange) throws IOException {
+        try {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                String sid = queryParam(exchange, "dialog");
+                if (sid == null || !store.dialogExists(sid)) throw new IllegalArgumentException("Чат не найден.");
+                sendJson(exchange, 200, store.dialogSettings(sid));
+                return;
+            }
+            if (!requireMethod(exchange, "PUT")) return;
+            JsonNode body = readJson(exchange);
+            String sid = body.path("dialogId").asText("");
+            JsonNode settings = body.path("settings");
+            if (!store.dialogExists(sid) || !settings.isObject()) {
+                throw new IllegalArgumentException("Чат или настройки не найдены.");
+            }
+            store.saveDialogSettings(sid, settings);
+            AgentV2Session active = sessions.get(sid);
+            if (active != null) applySettings(active, settings);
+            sendJson(exchange, 200, MAPPER.createObjectNode().put("ok", true));
+        } catch (IllegalArgumentException e) {
+            sendQuietly(exchange, 400, errorJson(e.getMessage()));
+        } catch (Exception e) {
+            sendQuietly(exchange, 500, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleSchedule(HttpExchange exchange) throws IOException {
+        try {
+            String method = exchange.getRequestMethod();
+            if ("GET".equals(method)) {
+                String sid = queryParam(exchange, "dialog");
+                if (sid == null || sid.isBlank()) throw new IllegalArgumentException("Укажите чат.");
+                sendJson(exchange, 200, MAPPER.createObjectNode().set("items", scheduleStore.list(sid)));
+                return;
+            }
+            JsonNode body = readJson(exchange);
+            if ("POST".equals(method) || "PUT".equals(method)) {
+                String sid = body.path("dialogId").asText("");
+                if (!store.dialogExists(sid)) throw new IllegalArgumentException("Чат не найден.");
+                String id = body.path("id").asText("");
+                if (!id.isBlank() && !scheduleStore.get(id).path("dialogId").asText().equals(sid)) {
+                    throw new IllegalArgumentException("Задача принадлежит другому чату.");
+                }
+                if (body.path("settings").isObject()) {
+                    store.saveDialogSettings(sid, body.path("settings"));
+                    AgentV2Session active = sessions.get(sid);
+                    if (active != null) applySettings(active, body.path("settings"));
+                }
+                sendJson(exchange, 200, scheduleStore.save(body));
+                return;
+            }
+            if ("DELETE".equals(method)) {
+                scheduleStore.delete(body.path("id").asText(""));
+                sendJson(exchange, 200, MAPPER.createObjectNode().put("ok", true));
+                return;
+            }
+            sendJson(exchange, 405, errorJson("Use GET, POST, PUT or DELETE."));
+        } catch (IllegalArgumentException e) {
+            sendQuietly(exchange, 400, errorJson(e.getMessage()));
+        } catch (Exception e) {
+            sendQuietly(exchange, 500, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleScheduleRun(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "POST")) return;
+            JsonNode body = readJson(exchange);
+            String trigger = body.path("trigger").asText("manual");
+            if (!Set.of("manual", "test").contains(trigger)) throw new IllegalArgumentException("trigger: manual или test.");
+            String id = body.path("id").asText("");
+            if (body.path("task").isObject()) {
+                ObjectNode draft = (ObjectNode) body.path("task");
+                if (!store.dialogExists(draft.path("dialogId").asText(""))) throw new IllegalArgumentException("Чат не найден.");
+                String draftId = draft.path("id").asText("");
+                boolean enabled = draftId.isBlank() ? false : scheduleStore.get(draftId).path("enabled").asBoolean(false);
+                if (!draftId.isBlank() && !scheduleStore.get(draftId).path("dialogId").asText().equals(draft.path("dialogId").asText())) {
+                    throw new IllegalArgumentException("Задача принадлежит другому чату.");
+                }
+                draft.put("enabled", enabled);
+                id = scheduleStore.save(draft).path("id").asText();
+                if (body.path("settings").isObject()) {
+                    store.saveDialogSettings(draft.path("dialogId").asText(), body.path("settings"));
+                }
+            }
+            ObjectNode run = scheduler.startAsync(id, trigger);
+            sendJson(exchange, 202, MAPPER.createObjectNode().set("run", run));
+        } catch (IllegalArgumentException e) {
+            sendQuietly(exchange, 400, errorJson(e.getMessage()));
+        } catch (Exception e) {
+            sendQuietly(exchange, 500, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleScheduleUpdates(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "GET")) return;
+            String sid = queryParam(exchange, "dialog");
+            if (sid == null || !store.dialogExists(sid)) throw new IllegalArgumentException("Чат не найден.");
+            long after = 0;
+            String rawAfter = queryParam(exchange, "after");
+            if (rawAfter != null && !rawAfter.isBlank()) {
+                try { after = Long.parseLong(rawAfter); }
+                catch (NumberFormatException e) { throw new IllegalArgumentException("after должен быть целым числом."); }
+            }
+            String rawRuns = queryParam(exchange, "active");
+            List<String> activeRuns = rawRuns == null || rawRuns.isBlank() ? List.of()
+                    : Arrays.stream(rawRuns.split(",")).map(String::trim).filter(v -> !v.isEmpty()).toList();
+            ObjectNode response = MAPPER.createObjectNode();
+            ArrayNode items = response.putArray("items");
+            for (MemoryStore.StoredEntry entry : store.loadScheduledUpdates(sid, after, activeRuns)) {
+                ObjectNode item = items.addObject();
+                item.put("id", entry.id());
+                item.set("payload", MAPPER.readTree(entry.payload()));
+            }
+            sendJson(exchange, 200, response.toString());
+        } catch (IllegalArgumentException e) {
+            sendQuietly(exchange, 400, errorJson(e.getMessage()));
+        } catch (Exception e) {
+            sendQuietly(exchange, 500, errorJson(e.getMessage()));
+        }
+    }
+
+    private void handleScheduleRuns(HttpExchange exchange) throws IOException {
+        try {
+            if (!requireMethod(exchange, "GET")) return;
+            String taskId = queryParam(exchange, "task");
+            sendJson(exchange, 200, MAPPER.createObjectNode().set("items", scheduleStore.runs(taskId, 50)));
+        } catch (Exception e) {
+            sendQuietly(exchange, 500, errorJson(e.getMessage()));
+        }
+    }
+
     private void handleNewDialog(HttpExchange exchange) throws IOException {
         try {
             if (!requireMethod(exchange, "POST")) return;
             JsonNode body = readJson(exchange);
+            int disabled = scheduleStore.disableForDialog(body.path("previousDialogId").asText(""));
             String sid = UUID.randomUUID().toString();
             store.createDialog(sid, body.path("title").asText("Диалог"), body.path("profileId").asText(""));
             store.logAction(sid, "new_task", MAPPER.createObjectNode()

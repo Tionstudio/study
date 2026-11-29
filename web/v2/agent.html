@@ -231,6 +231,21 @@
         .lt-actions { display: flex; align-items: center; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
         .lt-actions details { margin-left: auto; }
         dialog { width: min(680px, calc(100vw - 32px)); max-height: 85dvh; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); }
+        #scheduleDialog { width: min(980px, calc(100vw - 32px)); }
+        .schedule-layout { display: grid; grid-template-columns: minmax(190px, .7fr) minmax(0, 1.6fr); gap: 16px; }
+        .schedule-list { display: flex; flex-direction: column; gap: 6px; max-height: 58dvh; overflow-y: auto; }
+        .schedule-item { padding: 9px; border: 1px solid var(--line); border-radius: 8px; text-align: left; background: var(--surface); }
+        .schedule-item.selected { border-color: var(--accent-dark); background: var(--bg); }
+        .schedule-item small { display: block; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+        .schedule-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-content: start; }
+        .schedule-editor .wide { grid-column: 1 / -1; }
+        .schedule-editor textarea { min-height: 90px; resize: vertical; }
+        .schedule-policy { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 5px 9px; align-items: center; padding: 9px; border: 1px solid var(--line); border-radius: 8px; }
+        .schedule-runs { max-height: 230px; margin-top: 10px; overflow-y: auto; }
+        .schedule-run { padding: 8px 0; border-bottom: 1px solid var(--line); }
+        .schedule-run pre { max-height: 150px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 var(--code); }
+        .schedule-run-meta { color: var(--muted); font-size: 11px; }
+        @media (max-width: 760px) { .schedule-layout, .schedule-editor { grid-template-columns: 1fr; } .schedule-editor .wide { grid-column: auto; } .schedule-list { max-height: 180px; } }
         dialog::backdrop { background: rgb(20 28 35 / 35%); }
         .profile-dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }
         .profile-dialog-head h3 { margin: 0; font-size: 16px; }
@@ -312,6 +327,7 @@
                         <div class="checks"><label><input id="stickyFacts" type="checkbox" checked> Sticky-факты</label><label hidden title="Конечный автомат и планирование работают всегда"><input id="planning" type="checkbox" checked> Планирование</label><label><input id="tools" type="checkbox"> Инструменты</label><div class="mcp-multiselect"><button id="mcpSelector" class="btn small" type="button" aria-haspopup="true" aria-expanded="false">MCP: нет ▼</button><div id="mcpMenu" class="mcp-menu hidden"><div id="mcpOptions"></div><div class="mcp-menu-actions"><button id="mcpSelectAll" class="btn small" type="button">Выбрать все</button><button id="mcpSelectNone" class="btn small" type="button">Снять выбор</button><button id="addMcpServer" class="btn small primary" type="button">＋ Добавить MCP</button></div></div></div><button id="mcpConnectionStatus" class="btn small" type="button" title="Подключить выбранные MCP">○ Не подключено</button></div>
                         <div class="settings-actions">
                             <button id="checkGitHubMcp" class="btn" type="button" title="Запустить официальный GitHub MCP Server в Docker и проверить протокол stdio">GitHub MCP · stdio</button>
+                            <button id="openScheduler" class="btn" type="button">Планировщик <span id="scheduleCount" class="chip">0</span></button>
                             <button id="newTask" class="btn" type="button">Новая задача</button>
                             <button id="resetAll" class="btn danger" type="button">Сбросить всё</button>
                         </div>
@@ -348,7 +364,7 @@
             <div id="layerChips" class="chips"></div>
             <details class="memory-section"><summary>Системный промпт</summary><div class="memory-body"><pre id="systemPrompt"></pre></div></details>
 
-            <details id="shortTermSection" class="memory-section" open><summary>Short-term — текущий диалог</summary><div class="memory-body">
+            <details id="shortTermSection" class="memory-section"><summary>Short-term — текущий диалог</summary><div class="memory-body">
                 <div id="stMeta" class="chips"></div>
                 <section class="st-block" aria-label="Сводка диалога">
                     <div class="st-section-head"><strong>Сводка диалога</strong></div>
@@ -367,24 +383,24 @@
                 <div class="row-actions"><button id="clearSt" class="btn small danger" type="button">Очистить ST</button></div>
             </div></details>
 
-            <details class="memory-section" open><summary>Working — активная задача</summary><div class="memory-body">
+            <details class="memory-section"><summary>Working — активная задача</summary><div class="memory-body">
                 <textarea id="workingEditor" aria-label="JSON working-памяти"></textarea>
                 <div class="row-actions"><button id="saveWt" class="btn small" type="button">Сохранить WT</button><button id="clearWt" class="btn small danger" type="button">Очистить WT</button></div>
             </div></details>
 
-            <details class="memory-section" open><summary>Задача — конечный автомат</summary><div class="memory-body">
+            <details class="memory-section"><summary>Задача — конечный автомат</summary><div class="memory-body">
                 <dl id="taskState" class="task-grid"><dt>Состояние</dt><dd>Задача ещё не начата</dd></dl>
                 <div id="taskTransitions" class="task-transitions"></div>
             </div></details>
 
-            <details class="memory-section" open><summary>Invariants — обязательные ограничения</summary><div class="memory-body">
+            <details class="memory-section"><summary>Invariants — обязательные ограничения</summary><div class="memory-body">
                 <div class="status">Глобальные. Изменяются только здесь, с записью истории.</div>
                 <div id="invariantsList" class="invariants-list"></div>
                 <button id="addInvariant" class="btn small" type="button">＋ Добавить инвариант</button>
                 <details class="invariant-history-wrap"><summary>История изменений</summary><div id="invariantHistory" class="invariant-history"></div></details>
             </div></details>
 
-            <details class="memory-section" open><summary>Long-term — конфиг агента</summary><div class="memory-body">
+            <details class="memory-section"><summary>Long-term — конфиг агента</summary><div class="memory-body">
                 <div id="ruleCandidates" class="rule-candidates"></div>
                 <div id="rulesList" class="rules-list"></div>
                 <div class="lt-actions"><button id="addRule" class="btn small" type="button">＋ Добавить</button><button id="saveProfileAs" class="btn small" type="button">Сохранить как…</button><button id="manageProfiles" class="btn small" type="button">Профили</button><button id="clearLt" class="btn small danger" type="button">Очистить LT</button>
@@ -437,6 +453,41 @@
     </div>
 </dialog>
 
+<dialog id="scheduleDialog" aria-labelledby="scheduleTitle">
+    <div class="profile-dialog-head"><h3 id="scheduleTitle">Планировщик текущего чата</h3><button id="closeScheduler" class="btn small" type="button" aria-label="Закрыть">×</button></div>
+    <div class="profile-dialog-body">
+        <div class="schedule-layout">
+            <div><button id="newSchedule" class="btn small" type="button">＋ Новая задача</button><div id="scheduleList" class="schedule-list"></div></div>
+            <div>
+                <div class="schedule-editor">
+                    <div class="control wide"><label for="scheduleName">Название</label><input id="scheduleName" maxlength="120" placeholder="Например, утренний курс валют"></div>
+                    <div class="control"><label for="scheduleCron">Cron (5 или 6 полей)</label><input id="scheduleCron" value="0 9 * * *" placeholder="0 9 * * *"></div>
+                    <div class="control"><label for="scheduleTimezone">Часовой пояс</label><input id="scheduleTimezone" value="Europe/Moscow" placeholder="Europe/Moscow"></div>
+                    <div class="control wide"><label for="schedulePrompt">Запрос агенту</label><textarea id="schedulePrompt" maxlength="20000" placeholder="Что агент должен выполнить по расписанию?"></textarea></div>
+                    <div class="control"><label for="scheduleDelivery">Результат</label><select id="scheduleDelivery"><option value="chat">Показывать в чате</option><option value="none">Только история запусков</option></select></div>
+                    <div class="control"><label for="scheduleReasoningEffort">Глубина рассуждений</label><select id="scheduleReasoningEffort"><option value="default">По умолчанию</option><option value="low">Low — быстрее</option></select></div>
+                    <div class="control"><label><input id="scheduleEnabled" type="checkbox"> Задача включена</label><span class="mcp-help">Опрашивается каждые 2 секунды.</span></div>
+                    <div class="control wide"><span class="label">Использовать при выполнении</span><div class="checks">
+                        <label><input id="scheduleUseHistory" type="checkbox"> История</label>
+                        <label><input id="scheduleUseFacts" type="checkbox"> Факты</label>
+                        <label><input id="scheduleUseMemory" type="checkbox"> Память (Working + Long-term)</label>
+                        <label><input id="scheduleUseCompression" type="checkbox"> Стратегия сжатия</label>
+                        <label><input id="scheduleUseChatSettings" type="checkbox"> Настройки чата</label>
+                    </div><span class="mcp-help">Всё выключено по умолчанию. Инварианты используются всегда. «Настройки чата» — модель и параметры чата.</span></div>
+                    <div class="schedule-policy"><label><input id="scheduleAutoTools" type="checkbox"> Локальные инструменты без подтверждения</label><input id="scheduleToolLimit" type="number" min="0" max="1000" value="0" aria-label="Лимит локальных вызовов" title="Максимум вызовов за запуск; 0 — запрещены"></div>
+                    <div class="schedule-policy"><label><input id="scheduleAutoMcp" type="checkbox"> MCP без подтверждения</label><input id="scheduleMcpLimit" type="number" min="0" max="1000" value="0" aria-label="Лимит MCP-вызовов" title="Максимум вызовов за запуск; 0 — запрещены"></div>
+                    <div class="mcp-help">Лимит больше 0 включает соответствующие вызовы независимо от галочек выше; 0 — запрещает их. MCP используются те, что выбраны в чате.</div>
+                </div>
+                <div class="profile-editor-actions"><button id="saveSchedule" class="btn primary" type="button">Сохранить</button><button id="enableSchedule" class="btn" type="button">Сохранить и включить</button><button id="testSchedule" class="btn" type="button">Проверить запуск</button><button id="runSchedule" class="btn" type="button">Запустить сейчас</button><button id="deleteSchedule" class="btn danger" type="button">Удалить</button></div>
+                <div class="mcp-help">Проверка сохраняет черновик, но не включает расписание. Выполняется настоящий запрос к LLM и реальные разрешённые вызовы инструментов и MCP.</div>
+                <div id="scheduleStatus" class="status" role="status" aria-live="polite"></div>
+                <div id="scheduleTestResult"></div>
+                <section><h4>История запусков</h4><div id="scheduleRuns" class="schedule-runs"></div></section>
+            </div>
+        </div>
+    </div>
+</dialog>
+
 <script>
     const $ = id => document.getElementById(id);
     const chatEl = $('chat');
@@ -445,6 +496,9 @@
         chatAutoScroll = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight <= 80;
     });
     let sessionId = null;
+    let scheduledSyncRunning = false;
+    let scheduledEntryCursor = 0;
+    const activeScheduledRuns = new Set();
     let busy = false;
     let activeTurnSerial = 0;
     let paused = false;
@@ -770,6 +824,10 @@
         localStorage.setItem('agentV2Settings', JSON.stringify(data));
         updateCompressionUi();
         if (!busy) logAction('settings_change', {compression:data.compression, stickyFacts:data.stickyFacts, mainModel:data.mainModel, analysisModel:data.analysisModel, mcpServerIds:data.mcpServerIds});
+        if (sessionId) fetch('/api/v2/agent/dialog/settings', {method:'PUT', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({dialogId:sessionId, settings:settingsPayload()})})
+            .then(async response => { if (!response.ok) throw new Error((await response.json()).error || 'Не удалось сохранить настройки чата.'); })
+            .catch(error => setStatus(error.message, true));
     }
     function updateCompressionUi() {
         const mode = $('compression').value;
@@ -1538,9 +1596,53 @@
         fetch('/api/v2/agent/action', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sessionId, action, details})}).catch(() => {});
     }
 
+    function renderScheduledRun(p) {
+        const runId = String(p.runId || '');
+        if (!runId) return;
+        if (p.status === 'running') activeScheduledRuns.add(runId);
+        else activeScheduledRuns.delete(runId);
+        const status = {success:'успешно', error:'ошибка', waiting_input:'нужен ввод', running:'выполняется'}[p.status] || p.status || 'завершено';
+        const title = '⏱ ' + (p.taskName || 'Запланированная задача') + ' · ' + status
+            + ' · инструменты: ' + (p.toolCalls || 0) + ' · MCP: ' + (p.mcpCalls || 0);
+        const selector = '[data-schedule-run="' + CSS.escape(runId) + '"]';
+        const previous = chatEl.querySelector(selector);
+        const card = addTechnicalBlock(title, p.events || []);
+        card.dataset.scheduleRun = runId;
+        if (previous) {
+            card.open = previous.open;
+            previous.replaceWith(card);
+        }
+        if (String(p.response || '').trim()) {
+            const responseSelector = '[data-schedule-response="' + CSS.escape(runId) + '"]';
+            if (!chatEl.querySelector(responseSelector)) {
+                const answer = addAssistantMessage(p.response);
+                answer.dataset.scheduleResponse = runId;
+            }
+        }
+    }
+    async function syncScheduledChat() {
+        if (!sessionId || busy || scheduledSyncRunning || document.hidden) return;
+        scheduledSyncRunning = true;
+        try {
+            const response = await fetch('/api/v2/agent/schedule/updates?dialog=' + encodeURIComponent(sessionId)
+                + '&after=' + scheduledEntryCursor + '&active='
+                + encodeURIComponent(Array.from(activeScheduledRuns).join(',')));
+            if (!response.ok) return;
+            const data = await response.json();
+            for (const entry of data.items || []) {
+                scheduledEntryCursor = Math.max(scheduledEntryCursor, Number(entry.id) || 0);
+                renderScheduledRun(entry.payload || {});
+            }
+        } catch { /* Retry on the next polling cycle without disrupting the chat. */ }
+        finally { scheduledSyncRunning = false; }
+    }
     async function restoreHistory() {
         const response = await fetch('/api/v2/agent/history'); const data = await response.json();
-        sessionId = data.sessionId; chatEl.innerHTML = '';
+        sessionId = data.sessionId;
+        activeScheduledRuns.clear();
+        scheduledEntryCursor = (data.entries || []).reduce((cursor, entry) =>
+            entry.kind === 'scheduled_run' ? Math.max(cursor, Number(entry.id) || 0) : cursor, 0);
+        chatEl.innerHTML = '';
         let logsById = new Map();
         if (sessionId) {
             try {
@@ -1556,7 +1658,9 @@
         const historyToolGroup = newToolGroup();
         for (const entry of data.entries || []) {
             const p = entry.payload || {};
-            if (entry.kind === 'assistant') lastAnswerEl = String(p.text || '').trim() ? addAssistantMessage(p.text) : null;
+            if (entry.kind === 'assistant') {
+                lastAnswerEl = !p.scheduledRunId && String(p.text || '').trim() ? addAssistantMessage(p.text) : null;
+            }
             else if (entry.kind === 'user') { addMessage(p.text || '', 'user'); lastAnswerEl = null; }
             else if (entry.kind === 'note') addMessage(p.text || '', 'note');
             else if (entry.kind === 'prose') lastAnswerEl = String(p.text || '').trim() ? addAssistantMessage(p.text) : null;
@@ -1574,6 +1678,7 @@
                 renderLlmCall(log);
             }
             else if (entry.kind === 'plan') { if (!attachPlanToLlm(p.steps)) addPlan(p.steps); }
+            else if (entry.kind === 'scheduled_run') renderScheduledRun(p);
             else if (entry.kind === 'permission') addEventBlock('Разрешение: ' + p.action, p);
             else if (entry.kind === 'reply_error') addEventBlock('Ошибка протокола', p.text);
             else if (entry.kind === 'turnstats') renderTurn(p, lastAnswerEl, false);
@@ -1884,16 +1989,178 @@
         }
     };
 
+    let scheduledTasks = [];
+    let selectedScheduleId = '';
+    let scheduleBusy = false;
+    const scheduleStatusLabels = {success:'Успешно', error:'Ошибка', running:'Выполняется', waiting_input:'Нужен ввод'};
+    function scheduleStatus(text, error = false) { $('scheduleStatus').textContent = text || ''; $('scheduleStatus').classList.toggle('error', error); }
+    function scheduleDate(value) { if (!value) return '—'; const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ru-RU'); }
+    function schedulePayload(enabled = $('scheduleEnabled').checked) {
+        return {id:selectedScheduleId, dialogId:sessionId, name:$('scheduleName').value.trim(), cron:$('scheduleCron').value.trim(),
+            timezone:$('scheduleTimezone').value.trim(), prompt:$('schedulePrompt').value.trim(), resultDelivery:$('scheduleDelivery').value,
+            reasoningEffort:$('scheduleReasoningEffort').value, useHistory:$('scheduleUseHistory').checked, useFacts:$('scheduleUseFacts').checked,
+            useMemory:$('scheduleUseMemory').checked, useCompression:$('scheduleUseCompression').checked,
+            useChatSettings:$('scheduleUseChatSettings').checked,
+            autoApproveTools:$('scheduleAutoTools').checked, toolCallLimit:Number($('scheduleToolLimit').value || 0),
+            autoApproveMcp:$('scheduleAutoMcp').checked, mcpCallLimit:Number($('scheduleMcpLimit').value || 0), enabled};
+    }
+    function fillSchedule(task) {
+        selectedScheduleId = task?.id || '';
+        $('scheduleName').value = task?.name || '';
+        $('scheduleCron').value = task?.cron || '0 9 * * *';
+        $('scheduleTimezone').value = task?.timezone || 'Europe/Moscow';
+        $('schedulePrompt').value = task?.prompt || '';
+        $('scheduleDelivery').value = task?.resultDelivery || 'chat';
+        $('scheduleReasoningEffort').value = task?.reasoningEffort || 'default';
+        $('scheduleEnabled').checked = task?.enabled || false;
+        $('scheduleUseHistory').checked = task?.useHistory || false;
+        $('scheduleUseFacts').checked = task?.useFacts || false;
+        $('scheduleUseMemory').checked = task?.useMemory || false;
+        $('scheduleUseCompression').checked = task?.useCompression || false;
+        $('scheduleUseChatSettings').checked = task?.useChatSettings || false;
+        $('scheduleAutoTools').checked = task?.autoApproveTools || false;
+        $('scheduleToolLimit').value = task?.toolCallLimit ?? 0;
+        $('scheduleAutoMcp').checked = task?.autoApproveMcp || false;
+        $('scheduleMcpLimit').value = task?.mcpCallLimit ?? 0;
+        $('runSchedule').disabled = !selectedScheduleId || scheduleBusy;
+        $('deleteSchedule').disabled = !selectedScheduleId || scheduleBusy;
+        renderScheduleList();
+        if (selectedScheduleId) loadScheduleRuns(); else $('scheduleRuns').innerHTML = '<span class="mcp-help">Запусков ещё не было.</span>';
+    }
+    function renderScheduleList() {
+        $('scheduleCount').textContent = scheduledTasks.length;
+        $('scheduleList').innerHTML = scheduledTasks.length ? scheduledTasks.map(task => '<button type="button" class="schedule-item '
+            + (task.id === selectedScheduleId ? 'selected' : '') + '" data-schedule="' + escapeHtml(task.id) + '"><strong>'
+            + escapeHtml(task.name) + '</strong><small>' + (task.enabled ? 'Включена' : 'Выключена') + ' · ' + escapeHtml(task.cron)
+            + '<br>Следующий: ' + escapeHtml(scheduleDate(task.nextRunAt)) + '</small></button>').join('')
+            : '<span class="mcp-help">Для этого чата задач пока нет.</span>';
+        $('scheduleList').querySelectorAll('[data-schedule]').forEach(button => button.onclick = () => {
+            if (!scheduleBusy) fillSchedule(scheduledTasks.find(task => task.id === button.dataset.schedule));
+        });
+    }
+    async function loadSchedules(selectId = selectedScheduleId) {
+        if (!sessionId) { scheduledTasks = []; renderScheduleList(); fillSchedule(null); return; }
+        const response = await fetch('/api/v2/agent/schedule?dialog=' + encodeURIComponent(sessionId));
+        const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось загрузить задачи.');
+        scheduledTasks = data.items || [];
+        fillSchedule(scheduledTasks.find(task => task.id === selectId) || scheduledTasks[0] || null);
+    }
+    async function loadScheduleRuns() {
+        if (!selectedScheduleId) return;
+        const response = await fetch('/api/v2/agent/schedule/runs?task=' + encodeURIComponent(selectedScheduleId));
+        const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось загрузить историю.');
+        $('scheduleRuns').innerHTML = (data.items || []).length ? data.items.map(run => '<details class="schedule-run"><summary>'
+            + escapeHtml(scheduleStatusLabels[run.status] || run.status) + ' · ' + escapeHtml(scheduleDate(run.startedAt)) + '</summary>'
+            + '<div class="schedule-run-meta">Триггер: ' + escapeHtml(run.trigger) + ' · инструменты: ' + run.toolCalls + ' · MCP: ' + run.mcpCalls
+            + ' · ' + run.durationMs + ' мс</div>' + (run.response ? '<pre>' + escapeHtml(run.response) + '</pre>' : '')
+            + (run.error ? '<pre class="error">' + escapeHtml(run.error) + '</pre>' : '')
+            + (run.trigger === 'test' && (run.events || []).length ? '<details><summary>События</summary><pre>' + escapeHtml(JSON.stringify(run.events, null, 2)) + '</pre></details>' : '')
+            + '</details>').join('') : '<span class="mcp-help">Запусков ещё не было.</span>';
+    }
+    function setScheduleBusy(value, testing = false) {
+        scheduleBusy = value;
+        for (const id of ['newSchedule','saveSchedule','enableSchedule','testSchedule','runSchedule','deleteSchedule','closeScheduler']) $(id).disabled = value || ((id === 'runSchedule' || id === 'deleteSchedule') && !selectedScheduleId);
+        $('testSchedule').textContent = value && testing ? 'Выполняется…' : 'Проверить запуск';
+    }
+    function renderScheduleTest(run) {
+        if (!run) { $('scheduleTestResult').innerHTML = ''; return; }
+        const status = scheduleStatusLabels[run.status] || run.status;
+        const waiting = run.status === 'waiting_input'
+            ? '<div class="mcp-help">Агент запросил уточнение и остановился. Для фонового запуска измените запрос так, чтобы ему не требовался ответ пользователя.</div>' : '';
+        $('scheduleTestResult').innerHTML = '<div class="schedule-run"><strong>Результат проверки: ' + escapeHtml(status) + '</strong>'
+            + '<div class="schedule-run-meta">Длительность: ' + Math.round((run.durationMs || 0) / 100) / 10 + ' с · локальные инструменты: '
+            + (run.toolCalls || 0) + ' · MCP: ' + (run.mcpCalls || 0) + '</div>'
+            + (run.response ? '<pre>' + escapeHtml(run.response) + '</pre>' : '')
+            + (run.error ? '<pre class="error">' + escapeHtml(run.error) + '</pre>' : '') + waiting
+            + ((run.events || []).length ? '<details><summary>Технические события запуска</summary><pre>'
+            + escapeHtml(JSON.stringify(run.events, null, 2)) + '</pre></details>' : '') + '</div>';
+    }
+    async function waitForScheduleTest(taskId, runId) {
+        const started = Date.now();
+        while (true) {
+            const response = await fetch('/api/v2/agent/schedule/runs?task=' + encodeURIComponent(taskId));
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Не удалось получить состояние проверки.');
+            const run = (data.items || []).find(item => item.id === runId);
+            const elapsed = Math.floor((Date.now() - started) / 1000);
+            if (!run || run.status === 'running') {
+                scheduleStatus('Черновик сохранён. Выполняется запрос к LLM и разрешённые вызовы… Прошло ' + elapsed + ' с.');
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                continue;
+            }
+            renderScheduleTest(run);
+            scheduleStatus('Проверка завершена: ' + (scheduleStatusLabels[run.status] || run.status) + '. Подробности — ниже.', run.status === 'error');
+            return run;
+        }
+    }
+    async function saveSchedule(enable) {
+        if (!sessionId) throw new Error('Сначала создайте или откройте чат.');
+        const response = await fetch('/api/v2/agent/schedule', {method:selectedScheduleId ? 'PUT' : 'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...schedulePayload(enable), settings:settingsPayload()})});
+        const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось сохранить задачу.');
+        await loadSchedules(data.id); scheduleStatus(enable ? 'Задача сохранена и включена.' : 'Задача сохранена.'); return data;
+    }
+    async function scheduleOperation(action) {
+        if (scheduleBusy) return;
+        setScheduleBusy(true, action === 'test');
+        if (action === 'test') {
+            renderScheduleTest(null);
+            scheduleStatus('Шаг 1 из 2: сохраняем черновик и текущие настройки чата…');
+        } else scheduleStatus('Сохранение…');
+        try {
+            if (action === 'save') await saveSchedule($('scheduleEnabled').checked);
+            else if (action === 'enable') await saveSchedule(true);
+            else if (action === 'delete') {
+                if (!selectedScheduleId || !confirm('Удалить запланированную задачу? История запусков останется в базе.')) return;
+                const response = await fetch('/api/v2/agent/schedule', {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:selectedScheduleId})});
+                const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось удалить задачу.');
+                selectedScheduleId = ''; await loadSchedules(); scheduleStatus('Задача удалена.');
+            } else {
+                const task = schedulePayload(action === 'run' ? undefined : false);
+                if (action === 'run' && !selectedScheduleId) throw new Error('Сначала сохраните задачу.');
+                const response = await fetch('/api/v2/agent/schedule/run', {method:'POST', headers:{'Content-Type':'application/json'},
+                    body:JSON.stringify(action === 'run' ? {id:selectedScheduleId, trigger:'manual'} : {task, settings:settingsPayload(), trigger:'test'})});
+                const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось запустить задачу.');
+                selectedScheduleId = data.run.taskId;
+                if (action === 'test') {
+                    scheduleStatus('Шаг 2 из 2: запуск создан, агент начал работу…');
+                    await loadSchedules(selectedScheduleId);
+                    await waitForScheduleTest(selectedScheduleId, data.run.id);
+                    await loadScheduleRuns();
+                } else {
+                    scheduleStatus('Задача запущена в фоне. Результат появится в истории запусков.');
+                    await loadSchedules(selectedScheduleId);
+                }
+            }
+        } catch (error) { scheduleStatus(error.message, true); }
+        finally { setScheduleBusy(false); }
+    }
+    $('openScheduler').onclick = async () => {
+        if (!sessionId) { setStatus('Сначала начните диалог или создайте новую задачу.', true); return; }
+        $('scheduleDialog').showModal(); scheduleStatus('');
+        try { await loadSchedules(); } catch (error) { scheduleStatus(error.message, true); }
+    };
+    $('closeScheduler').onclick = () => { if (!scheduleBusy) $('scheduleDialog').close(); };
+    $('scheduleDialog').addEventListener('cancel', event => { if (scheduleBusy) event.preventDefault(); });
+    $('newSchedule').onclick = () => { if (!scheduleBusy) { fillSchedule(null); scheduleStatus(''); $('scheduleName').focus(); } };
+    $('saveSchedule').onclick = () => scheduleOperation('save');
+    $('enableSchedule').onclick = () => scheduleOperation('enable');
+    $('testSchedule').onclick = () => scheduleOperation('test');
+    $('runSchedule').onclick = () => scheduleOperation('run');
+    $('deleteSchedule').onclick = () => scheduleOperation('delete');
+
     $('send').onclick = () => { const text = $('input').value.trim(); if (text && (!busy || !scriptActive)) { $('input').value = ''; executeTurn(text); } };
     $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('send').click(); } });
     $('pauseBtn').onclick = () => control(paused ? 'resume' : 'pause');
     $('abortBtn').onclick = () => control('abort');
     $('newTask').onclick = async () => {
         const profileId = $('profileSelect').value;
-        const response = await fetch('/api/v2/agent/dialog/new', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profileId})});
+        const previousDialogId = sessionId || '';
+        const response = await fetch('/api/v2/agent/dialog/new', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profileId, previousDialogId})});
         const data = await response.json();
         if (!response.ok) { setStatus(data.error || 'Не удалось создать задачу.', true); return; }
-        sessionId = data.sessionId; chatEl.innerHTML = '<div class="empty">Новая задача. Short-term и working очищены, конфиг агента взят из выбранного профиля.</div>';
+        scheduledTasks = []; selectedScheduleId = ''; renderScheduleList(); fillSchedule(null);
+        sessionId = data.sessionId; chatEl.innerHTML = '<div class="empty">Новая задача. Short-term и working очищены, конфиг агента взят из выбранного профиля. Расписание предыдущего чата отключено.</div>';
         dialogStats = emptyDialogStats(); renderDialogStats();
         currentMemory = data.memory; renderMemory(currentMemory); scriptDialogIds = []; lastScriptResults = []; renderScriptResults();
         localStorage.setItem('agentV2ProfileId', profileId);
@@ -1958,6 +2225,22 @@
     };
     for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools']) $(id).addEventListener('change', saveSettings);
 
+    async function restoreDialogSettings() {
+        if (!sessionId) { renderScheduleList(); return; }
+        const response = await fetch('/api/v2/agent/dialog/settings?dialog=' + encodeURIComponent(sessionId));
+        const settings = await response.json();
+        if (response.ok && Object.keys(settings).length) {
+            const mapping = {model:'mainModel', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
+                stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts'};
+            for (const [key,id] of Object.entries(mapping)) if (settings[key] !== undefined && $(id)) {
+                if ($(id).type === 'checkbox') $(id).checked = settings[key]; else $(id).value = settings[key];
+            }
+            if (Array.isArray(settings.mcpServerIds)) selectedMcpServerIds = new Set(settings.mcpServerIds);
+            updateCompressionUi(); renderMcpOptions();
+        }
+        await loadSchedules();
+    }
+
     async function init() {
         const response = await fetch('/api/models'); const data = await response.json();
         for (const select of [$('mainModel'), $('analysisModel')]) select.innerHTML = (data.models || []).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
@@ -1975,6 +2258,8 @@
         updateCompressionUi();
         await Promise.all([loadProfiles(localStorage.getItem('agentV2ProfileId') || ''), loadMcpServers()]);
         await restoreHistory();
+        setInterval(syncScheduledChat, 2000);
+        await restoreDialogSettings();
         refreshMcpConnection(false);
     }
     init().catch(e => setStatus(e.message, true));

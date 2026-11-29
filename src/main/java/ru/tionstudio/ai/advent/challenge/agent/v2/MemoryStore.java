@@ -26,7 +26,7 @@ public class MemoryStore {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String CURRENT_DIALOG = "current_dialog";
 
-    public record StoredEntry(String kind, String payload) { }
+    public record StoredEntry(long id, String kind, String payload) { }
     public record DialogInfo(String id, String title, String createdAt, String updatedAt) { }
 
     private final String jdbcUrl;
@@ -189,6 +189,13 @@ public class MemoryStore {
                     """);
             st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_v2_task_transitions_dialog "
                     + "ON v2_task_transitions(dialog_id, id)");
+            st.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS v2_dialog_settings (
+                        dialog_id TEXT PRIMARY KEY,
+                        settings_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """);
             st.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS v2_invariants (
                         id TEXT PRIMARY KEY,
@@ -359,22 +366,64 @@ public class MemoryStore {
         setState(CURRENT_DIALOG, id);
     }
 
-    public synchronized void appendEntry(String dialogId, String kind, String payload) {
+    public synchronized void saveDialogSettings(String dialogId, JsonNode settings) {
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement("""
+                INSERT INTO v2_dialog_settings(dialog_id, settings_json, updated_at) VALUES(?,?,datetime('now'))
+                ON CONFLICT(dialog_id) DO UPDATE SET settings_json=excluded.settings_json, updated_at=datetime('now')
+                """)) {
+            ps.setString(1, dialogId); ps.setString(2, settings.toString()); ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to save dialog settings " + dialogId, e);
+        }
+    }
+
+    public synchronized ObjectNode dialogSettings(String dialogId) {
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(
+                "SELECT settings_json FROM v2_dialog_settings WHERE dialog_id=?")) {
+            ps.setString(1, dialogId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? (ObjectNode) MAPPER.readTree(rs.getString(1)) : MAPPER.createObjectNode();
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to read dialog settings " + dialogId, e);
+        }
+    }
+
+    public synchronized long appendEntry(String dialogId, String kind, String payload) {
         try (Connection c = connect()) {
+            long entryId;
             try (PreparedStatement ps = c.prepareStatement(
-                    "INSERT INTO v2_entries(dialog_id, kind, payload) VALUES(?, ?, ?)")) {
+                    "INSERT INTO v2_entries(dialog_id, kind, payload) VALUES(?, ?, ?)",
+                    Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, dialogId);
                 ps.setString(2, kind);
                 ps.setString(3, payload);
                 ps.executeUpdate();
+                try (ResultSet keys = ps.getGeneratedKeys()) {
+                    if (!keys.next()) throw new SQLException("SQLite did not return the entry id");
+                    entryId = keys.getLong(1);
+                }
             }
             try (PreparedStatement ps = c.prepareStatement(
                     "UPDATE v2_dialogs SET updated_at = datetime('now') WHERE id = ?")) {
                 ps.setString(1, dialogId);
                 ps.executeUpdate();
             }
+            return entryId;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to append v2 entry for " + dialogId, e);
+        }
+    }
+
+    public synchronized void updateEntry(long entryId, String dialogId, String payload) {
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE v2_entries SET payload=? WHERE id=? AND dialog_id=?")) {
+            ps.setString(1, payload);
+            ps.setLong(2, entryId);
+            ps.setString(3, dialogId);
+            if (ps.executeUpdate() != 1) throw new IllegalArgumentException("Запись диалога не найдена: " + entryId);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to update v2 entry " + entryId, e);
         }
     }
 
@@ -388,19 +437,41 @@ public class MemoryStore {
 
     private List<StoredEntry> loadEntries(String dialogId, String kind, boolean exclude) {
         List<StoredEntry> result = new ArrayList<>();
-        String sql = "SELECT kind, payload FROM v2_entries WHERE dialog_id = ? AND kind "
+        String sql = "SELECT id, kind, payload FROM v2_entries WHERE dialog_id = ? AND kind "
                 + (exclude ? "<> ?" : "= ?") + " ORDER BY id";
         try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, dialogId);
             ps.setString(2, kind);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(new StoredEntry(rs.getString(1), rs.getString(2)));
+                    result.add(new StoredEntry(rs.getLong(1), rs.getString(2), rs.getString(3)));
                 }
             }
             return result;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to load v2 entries for " + dialogId, e);
+        }
+    }
+
+    public synchronized List<StoredEntry> loadScheduledUpdates(String dialogId, long afterId, List<String> activeRuns) {
+        List<StoredEntry> result = new ArrayList<>();
+        List<String> runs = activeRuns == null ? List.of() : activeRuns.stream()
+                .filter(v -> v != null && v.matches("run-[a-zA-Z0-9-]{10,80}")).distinct().limit(50).toList();
+        String activeClause = runs.isEmpty() ? "" : " OR json_extract(payload, '$.runId') IN ("
+                + String.join(",", java.util.Collections.nCopies(runs.size(), "?")) + ")";
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(
+                "SELECT id, kind, payload FROM v2_entries WHERE dialog_id=? AND kind='scheduled_run' AND (id>?"
+                        + activeClause + ") ORDER BY id LIMIT 100")) {
+            int index = 1;
+            ps.setString(index++, dialogId);
+            ps.setLong(index++, Math.max(0, afterId));
+            for (String run : runs) ps.setString(index++, run);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(new StoredEntry(rs.getLong(1), rs.getString(2), rs.getString(3)));
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to load scheduled updates for " + dialogId, e);
         }
     }
 
@@ -721,6 +792,16 @@ public class MemoryStore {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to load task state for " + dialogId, e);
+        }
+    }
+
+    public synchronized void clearTaskState(String dialogId) {
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(
+                "DELETE FROM v2_task_state WHERE dialog_id = ?")) {
+            ps.setString(1, dialogId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to clear task state for " + dialogId, e);
         }
     }
 

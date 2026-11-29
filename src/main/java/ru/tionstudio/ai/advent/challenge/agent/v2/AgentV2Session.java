@@ -103,6 +103,18 @@ public class AgentV2Session {
     private final AtomicInteger turnMcpErrors = new AtomicInteger();
     private final Map<String, AtomicInteger> turnMcpCallsByServer = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> turnMcpErrorsByServer = new java.util.concurrent.ConcurrentHashMap<>();
+    private boolean scheduledRun;
+    private boolean autoApproveTools;
+    private boolean autoApproveMcp;
+    private int scheduledToolLimit;
+    private int scheduledMcpLimit;
+    private int scheduledToolCalls;
+    private int scheduledMcpCalls;
+    private boolean scheduledUseHistory = true;
+    private boolean scheduledUseMemory = true;
+    private int scheduledHistoryStart;
+    private String scheduledReasoningEffort;
+    private ObjectNode scheduledPreviousTaskState;
     /** Shared registry: permission request id → decision future. */
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     /** Parallel tool execution (virtual threads are cheap to block). */
@@ -150,6 +162,9 @@ public class AgentV2Session {
 
     /** Persistence hook (set by the server when the session is created). */
     private volatile TranscriptListener transcript;
+    private volatile boolean persistenceEnabled = true;
+
+    public void setPersistenceEnabled(boolean enabled) { persistenceEnabled = enabled; }
 
     /**
      * Cumulative token usage across ALL turns of this dialog
@@ -208,6 +223,15 @@ public class AgentV2Session {
     private String systemPrompt() {
         String prompt = AgentProtocol.systemPrompt(toolsEnabled);
         if (!mcpServerIds.isEmpty()) prompt += AgentProtocol.mcpPrompt(mcpServerIds);
+        if (scheduledRun) prompt += """
+
+                Это автономный запуск запланированной задачи. Пользователь недоступен для ответов.
+                Не используй ask_user и ask_user_choice. Не жди подтверждений в диалоге.
+                Для внешних данных и файловых операций обязательно используй доступные инструменты и MCP,
+                а не утверждай, что они недоступны, без фактической попытки вызова.
+                Если нужные возможности не предоставлены или вызов завершился ошибкой, заверши работу
+                с конкретным сообщением об ошибке и укажи, что осталось невыполненным.
+                """;
         return prompt;
     }
 
@@ -314,7 +338,7 @@ public class AgentV2Session {
     /** Persists a transcript entry; persistence errors are logged, not thrown. */
     private void emitTranscript(String kind, ObjectNode payload) {
         TranscriptListener t = transcript;
-        if (t == null) {
+        if (t == null || !persistenceEnabled) {
             return;
         }
         try {
@@ -328,7 +352,7 @@ public class AgentV2Session {
     /** Persists one LLM-context entry; errors are logged, not thrown. */
     private void emitHistory(String role, String content) {
         TranscriptListener t = transcript;
-        if (t == null) {
+        if (t == null || !persistenceEnabled) {
             return;
         }
         try {
@@ -385,6 +409,52 @@ public class AgentV2Session {
                 : s.mcpServerIds().stream().filter(Objects::nonNull).map(String::trim)
                         .filter(v -> !v.isEmpty()).distinct().toList();
     }
+
+    public void beginScheduledRun(boolean approveTools, int toolLimit, boolean approveMcp, int mcpLimit) {
+        beginScheduledRun(approveTools, toolLimit, approveMcp, mcpLimit, true, true, "default");
+    }
+
+    public void beginScheduledRun(boolean approveTools, int toolLimit, boolean approveMcp, int mcpLimit,
+                                  boolean useHistory, boolean useMemory) {
+        beginScheduledRun(approveTools, toolLimit, approveMcp, mcpLimit, useHistory, useMemory, "default");
+    }
+
+    public void beginScheduledRun(boolean approveTools, int toolLimit, boolean approveMcp, int mcpLimit,
+                                  boolean useHistory, boolean useMemory, String reasoningEffort) {
+        if (!scheduledRun) {
+            ObjectNode previous = dialogStore.taskState(id);
+            scheduledPreviousTaskState = previous == null ? null : previous.deepCopy();
+        }
+        // Every schedule fire is a new task, never an answer to a question left
+        // by the interactive chat or by the previous cron execution.
+        dialogStore.clearTaskState(id);
+        scheduledRun = true;
+        autoApproveTools = approveTools;
+        autoApproveMcp = approveMcp;
+        scheduledToolLimit = Math.max(0, toolLimit);
+        scheduledMcpLimit = Math.max(0, mcpLimit);
+        scheduledToolCalls = 0;
+        scheduledMcpCalls = 0;
+        scheduledUseHistory = useHistory;
+        scheduledUseMemory = useMemory;
+        scheduledHistoryStart = history.size();
+        scheduledReasoningEffort = "low".equals(reasoningEffort) ? "low" : null;
+    }
+
+    public void endScheduledRun() {
+        scheduledRun = false;
+        autoApproveTools = false;
+        autoApproveMcp = false;
+        scheduledUseHistory = true;
+        scheduledUseMemory = true;
+        scheduledReasoningEffort = null;
+        if (scheduledPreviousTaskState == null) dialogStore.clearTaskState(id);
+        else dialogStore.saveTaskState(id, scheduledPreviousTaskState);
+        scheduledPreviousTaskState = null;
+    }
+
+    public int scheduledToolCalls() { return scheduledToolCalls; }
+    public int scheduledMcpCalls() { return scheduledMcpCalls; }
 
     /**
      * Switches this session to "last N messages" compression — invoked by the
@@ -540,7 +610,7 @@ public class AgentV2Session {
 
         try {
             // ----- Working memory: current task + fresh user message, no full history -----
-            if (!aborted) {
+            if (!aborted && (!scheduledRun || scheduledUseMemory)) {
                 LlmClient.ChatResult wt = updateWorkingMemory(userMessage, listener);
                 if (wt != null) {
                     llmCalls++;
@@ -560,7 +630,9 @@ public class AgentV2Session {
             // Summary mode processes exactly the batch being summarized. Other
             // modes wait until M new uncompressed messages have accumulated.
             if (!aborted) {
-                for (LlmClient.ChatResult fx : extractFactsForCompression(listener)) {
+                List<LlmClient.ChatResult> factResults = scheduledRun && !scheduledUseHistory
+                        ? extractFacts(userMessage, false, listener) : extractFactsForCompression(listener);
+                for (LlmClient.ChatResult fx : factResults) {
                     llmCalls++;
                     if (fx.promptTokens() != null) {
                         totalPrompt += fx.promptTokens();
@@ -575,7 +647,7 @@ public class AgentV2Session {
             }
 
             // ----- One-time initial LT adaptation after the first six user messages -----
-            if (!aborted) {
+            if (!aborted && (!scheduledRun || (scheduledUseMemory && scheduledUseHistory))) {
                 LlmClient.ChatResult bootstrap = bootstrapLongTermIfNeeded(listener);
                 if (bootstrap != null) {
                     llmCalls++;
@@ -735,6 +807,13 @@ public class AgentV2Session {
                         continue;
                     }
                     String question = ask.args().path("question").asText().trim();
+                    if (scheduledRun) {
+                        emitError(listener, "Автономная задача остановлена: агент запросил уточнение, "
+                                + "но пользователь недоступен. " + question);
+                        emitDone(listener, totalPrompt, totalCompletion, hasUsage,
+                                llmCalls, totalToolCalls, true, lastCallCompletion);
+                        return;
+                    }
                     ObjectNode waiting = dialogStore.taskState(id);
                     if (waiting != null) {
                         waiting.put("waitingForUser", true);
@@ -919,8 +998,7 @@ public class AgentV2Session {
                         return;
                     }
                     // A textual reply is a completion candidate, not an automatic done.
-                    MemoryStore.TransitionResult validating = dialogStore.transitionTask(
-                            id, "validation", "Проверить результат", "Решение о корректности результата");
+                    MemoryStore.TransitionResult validating = beginValidation();
                     if (!validating.allowed()) throw new IllegalStateException(validating.reason());
                     listener.on("task_state", validating.state());
                     validationAttempts++;
@@ -967,7 +1045,7 @@ public class AgentV2Session {
                         emitTranscript("note", note);
                         continue;
                     }
-                    if (!dialogStore.invariants(true).isEmpty()) {
+                    if (scheduledRun || !dialogStore.invariants(true).isEmpty()) {
                         ObjectNode approvedReply = MAPPER.createObjectNode();
                         approvedReply.put("text", finalReply);
                         listener.on("reply", approvedReply);
@@ -1007,7 +1085,7 @@ public class AgentV2Session {
                     // Not a hard stop: ask the user whether to keep going —
                     // long honest tasks (e.g. "roll dice 10 times") legitimately
                     // need more than the default 5 calls
-                    Boolean proceed = askContinue(listener);
+                    Boolean proceed = scheduledRun ? Boolean.FALSE : askContinue(listener);
                     if (proceed == null) {
                         return; // client went away
                     }
@@ -1246,6 +1324,7 @@ public class AgentV2Session {
         request.put("model", client.model());
         request.put("stream", true);
         if (!streamTokens) request.put("reasoning_effort", "none");
+        else if (scheduledReasoningEffort != null) request.put("reasoning_effort", scheduledReasoningEffort);
         ArrayNode requestMessages = request.putArray("messages");
         for (LlmClient.Message m : messages) {
             requestMessages.addObject().put("role", m.role()).put("content", m.content());
@@ -1257,10 +1336,10 @@ public class AgentV2Session {
             // chat request; no new LLM work starts until the user resumes.
             if (!awaitPauseIfRequested(listener)) return null;
             LlmClient.ChatOptions options = streamTokens
-                    ? LlmClient.ChatOptions.defaults()
+                    ? new LlmClient.ChatOptions("none", "", null, List.of(), scheduledReasoningEffort, null)
                     : new LlmClient.ChatOptions("none", "", null, List.of(), "none", null);
             // With active invariants the final answer is shown only after the code gate.
-            boolean forwardContent = streamTokens && dialogStore.invariants(true).isEmpty();
+            boolean forwardContent = streamTokens && !scheduledRun && dialogStore.invariants(true).isEmpty();
             result = client.chatStream(messages, options,
                     token -> {
                         if (!forwardContent) {
@@ -1321,7 +1400,7 @@ public class AgentV2Session {
                         layers.toString(), usage.toString(), durationMs);
                 ObjectNode logRef = MAPPER.createObjectNode();
                 logRef.put("logId", logId);
-                dialogStore.appendEntry(id, "llmref", logRef.toString());
+                if (persistenceEnabled) dialogStore.appendEntry(id, "llmref", logRef.toString());
                 ObjectNode logEvent = MAPPER.createObjectNode();
                 logEvent.put("id", logId);
                 logEvent.put("kind", kind);
@@ -1373,6 +1452,15 @@ public class AgentV2Session {
      * Returns {@code null} when the client disconnected while a permission
      * request was open.
      */
+    private MemoryStore.TransitionResult beginValidation() {
+        ObjectNode current = dialogStore.taskState(id);
+        if (current != null && "validation".equals(current.path("stage").asText())) {
+            return new MemoryStore.TransitionResult(true, current, "Проверка уже активна.");
+        }
+        return dialogStore.transitionTask(id, "validation", "Проверить результат",
+                "Решение о корректности результата");
+    }
+
     private AgentTools.ToolResult executeValidated(AgentProtocol.ToolCall call,
                                                    Listener listener, int index)
             throws IOException {
@@ -1398,6 +1486,11 @@ public class AgentV2Session {
         }
 
         if ("transition_task".equals(call.tool())) {
+            if ("validation".equals(call.args().path("stage").asText(""))) {
+                return new AgentTools.ToolResult(false,
+                        "Переход в validation выполняет только код после финального ответа. "
+                                + "Завершите текущие шаги и дайте финальный ответ — проверка запустится автоматически.");
+            }
             MemoryStore.TransitionResult transition = dialogStore.transitionTask(id,
                     call.args().path("stage").asText(""), call.args().path("step").asText(""),
                     call.args().path("expected").asText(""));
@@ -1448,7 +1541,33 @@ public class AgentV2Session {
             return progress;
         }
 
-        if (AgentTools.requiresPermission(call.tool()) || isMcpWrite(call)) {
+        boolean mcpExecution = "mcp_call".equals(call.tool())
+                && "tools/call".equals(call.args().path("method").asText());
+        boolean localExecution = !mcpExecution && !Set.of("ask_user", "ask_user_choice").contains(call.tool());
+        if (scheduledRun && mcpExecution) {
+            if (scheduledMcpCalls >= scheduledMcpLimit) {
+                return new AgentTools.ToolResult(false, "Лимит MCP-вызовов исчерпан: "
+                        + scheduledMcpCalls + " из " + scheduledMcpLimit + ". Продолжайте без MCP.");
+            }
+            scheduledMcpCalls++;
+        }
+        if (scheduledRun && localExecution) {
+            if (scheduledToolCalls >= scheduledToolLimit) {
+                return new AgentTools.ToolResult(false, "Лимит локальных инструментов исчерпан: "
+                        + scheduledToolCalls + " из " + scheduledToolLimit + ". Продолжайте без инструментов.");
+            }
+            scheduledToolCalls++;
+        }
+        boolean needsPermission = AgentTools.requiresPermission(call.tool()) || isMcpWrite(call);
+        if (scheduledRun && needsPermission
+                && !(mcpExecution ? autoApproveMcp : autoApproveTools)) {
+            return new AgentTools.ToolResult(false, "Фоновая задача требует подтверждения "
+                    + (mcpExecution ? "MCP" : "локального инструмента") + ". Включите автоматическое разрешение в настройках задачи.");
+        }
+        if (needsPermission && (!scheduledRun || (mcpExecution ? autoApproveMcp : autoApproveTools))) {
+            if (scheduledRun) {
+                // Explicit task policy already approved this operation.
+            } else {
             String requestId = UUID.randomUUID().toString();
             CompletableFuture<Boolean> decision = new CompletableFuture<>();
             permissionRegistry.put(requestId, decision);
@@ -1491,6 +1610,7 @@ public class AgentV2Session {
             if (!allowed) {
                 return new AgentTools.ToolResult(false,
                         "Пользователь запретил операцию " + call.tool() + ".");
+            }
             }
         }
 
@@ -1712,12 +1832,12 @@ public class AgentV2Session {
         String invariantPrompt = dialogStore.invariantPrompt();
         String system = systemPrompt()
                 + (invariantPrompt.isEmpty() ? "" : "\n" + invariantPrompt);
-        String longTerm = "[LONG-TERM — конфиг агента, передаётся целиком]\n"
+        String longTerm = scheduledRun && !scheduledUseMemory ? "" : "[LONG-TERM — конфиг агента, передаётся целиком]\n"
                 + dialogStore.dialogAgentConfig(id).toString();
-        ObjectNode working = dialogStore.working(id);
+        ObjectNode working = scheduledRun && !scheduledUseMemory ? MAPPER.createObjectNode() : dialogStore.working(id);
         String workingText = working.isEmpty() ? "" : "[WORKING — активная задача]\n" + working.toString();
         messages.add(new LlmClient.Message("system", system));
-        messages.add(new LlmClient.Message("system", longTerm));
+        if (!longTerm.isEmpty()) messages.add(new LlmClient.Message("system", longTerm));
         ObjectNode taskState = dialogStore.taskState(id);
         if (taskState != null) {
             messages.add(new LlmClient.Message("system", "[TASK STATE — конечный автомат, изменяется только кодом]\n"
@@ -1727,7 +1847,8 @@ public class AgentV2Session {
             messages.add(new LlmClient.Message("system", workingText));
         }
         StringBuilder shortTerm = new StringBuilder();
-        if ("summary".equals(compression) && !summary.isBlank()) {
+        if ("summary".equals(compression) && !summary.isBlank()
+                && (!scheduledRun || scheduledUseHistory)) {
             String block = "Краткое содержание предыдущей части диалога (автоматическое summary):\n" + summary;
             shortTerm.append(block).append('\n');
             messages.add(new LlmClient.Message("user", block));
@@ -1832,6 +1953,9 @@ public class AgentV2Session {
     }
 
     private List<Entry> historyWindow() {
+        if (scheduledRun && !scheduledUseHistory) {
+            return history.subList(Math.min(scheduledHistoryStart, history.size()), history.size());
+        }
         if ("none".equals(compression)) {
             return history;
         }
@@ -1919,7 +2043,7 @@ public class AgentV2Session {
      * included in the turn statistics (null when no update was needed).
      */
     private LlmClient.ChatResult updateSummaryIfNeeded(Listener listener) throws IOException {
-        if (!"summary".equals(compression)) {
+        if (!"summary".equals(compression) || (scheduledRun && !scheduledUseHistory)) {
             return null;
         }
         int countedTotal = countedMessages();
@@ -2268,7 +2392,7 @@ public class AgentV2Session {
                         + (fromAssistant ? "assistant reply" : "user message")
                         + ", contradictions replaced: " + conflicts.targets().size()
                         + ", total stored: " + facts.size());
-                if (!fromAssistant && !aborted) {
+                if (!fromAssistant && !aborted && (!scheduledRun || scheduledUseMemory)) {
                     LlmClient.ChatResult candidates = detectRuleCandidates(extracted, listener);
                     if (candidates != null) results.add(candidates);
                 }
