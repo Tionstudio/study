@@ -79,10 +79,9 @@ public final class McpManager {
     public ObjectNode status(String id) {
         ObjectNode definition = store.get(id);
         Connection connection = connections.get(id);
-        if (connection == null) return baseStatus(definition);
-        synchronized (connection) {
-            return connection.status();
-        }
+        // Status is a lock-free snapshot: a slow MCP request must not freeze
+        // the registry UI or the cancel control while holding the connection monitor.
+        return connection == null ? baseStatus(definition) : connection.status();
     }
 
     public ObjectNode call(String id, String method, JsonNode params) {
@@ -202,11 +201,15 @@ public final class McpManager {
     }
 
     private static final class Connection {
+        private static final String STDOUT_CLOSED = "__MCP_STDOUT_CLOSED__";
         private final ObjectNode definition;
         private Process process;
         private BufferedReader stdout;
         private BufferedWriter stdin;
+        private Thread stdoutReader;
         private Thread stderrReader;
+        private final java.util.concurrent.BlockingQueue<String> stdoutLines =
+                new java.util.concurrent.LinkedBlockingQueue<>();
         private final StringBuilder stderr = new StringBuilder();
         private HttpClient httpClient;
         private String httpSessionId = "";
@@ -289,8 +292,10 @@ public final class McpManager {
                 throw new IOException("Неизвестный транспорт MCP: " + transport);
             }
             process = builder.start();
+            stdoutLines.clear();
             stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
             stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+            startStdoutReader();
             startStderrReader();
         }
 
@@ -325,23 +330,28 @@ public final class McpManager {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_TIMEOUT_MS);
             while (true) {
                 ensureAlive(deadline);
-                if (stdout.ready()) {
-                    String line = stdout.readLine();
-                    if (line == null) throw new IOException("MCP-сервер закрыл stdout." + diagnostics());
-                    if (line.isBlank()) continue;
-                    JsonNode response;
-                    try {
-                        response = MAPPER.readTree(line);
-                    } catch (Exception ignored) {
-                        continue;
-                    }
-                    if (!response.path("id").isIntegralNumber() || response.path("id").asLong() != id) continue;
-                    if (response.has("error")) {
-                        throw new IOException("Ошибка " + request.path("method").asText() + ": " + response.path("error"));
-                    }
-                    return response.path("result");
+                long remaining = deadline - System.nanoTime();
+                // A reader virtual thread owns all blocking readLine() calls.
+                // poll() observes the deadline and thread interruption even for
+                // a partial line, unlike BufferedReader.ready() + readLine().
+                String line = stdoutLines.poll(remaining, TimeUnit.NANOSECONDS);
+                if (line == null) throw new IOException("MCP-сервер не ответил за "
+                        + (REQUEST_TIMEOUT_MS / 1000) + " с." + diagnostics());
+                if (STDOUT_CLOSED.equals(line)) {
+                    throw new IOException("MCP-сервер закрыл stdout." + diagnostics());
                 }
-                Thread.sleep(40);
+                if (line.isBlank()) continue;
+                JsonNode response;
+                try {
+                    response = MAPPER.readTree(line);
+                } catch (Exception ignored) {
+                    continue;
+                }
+                if (!response.path("id").isIntegralNumber() || response.path("id").asLong() != id) continue;
+                if (response.has("error")) {
+                    throw new IOException("Ошибка " + request.path("method").asText() + ": " + response.path("error"));
+                }
+                return response.path("result");
             }
         }
 
@@ -461,6 +471,20 @@ public final class McpManager {
             closeTransport();
         }
 
+        private void startStdoutReader() {
+            BufferedReader reader = stdout;
+            stdoutReader = Thread.ofVirtual().start(() -> {
+                try {
+                    String line;
+                    while ((line = reader.readLine()) != null) stdoutLines.add(line);
+                } catch (IOException ignored) {
+                    // The queue's closed marker lets the request finish with diagnostics.
+                } finally {
+                    stdoutLines.add(STDOUT_CLOSED);
+                }
+            });
+        }
+
         private void startStderrReader() {
             Process current = process;
             stderr.setLength(0);
@@ -503,11 +527,14 @@ public final class McpManager {
                     current.destroyForcibly();
                 }
             }
+            if (stdoutReader != null) stdoutReader.interrupt();
             if (stderrReader != null) stderrReader.interrupt();
             process = null;
             stdout = null;
             stdin = null;
+            stdoutReader = null;
             stderrReader = null;
+            stdoutLines.clear();
             httpClient = null;
             httpSessionId = "";
         }

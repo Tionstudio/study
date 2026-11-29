@@ -199,6 +199,9 @@ public class AgentV2Session {
     /** Decisions this session is currently waiting for (permission/limit). */
     private final List<CompletableFuture<Boolean>> pendingDecisions =
             java.util.Collections.synchronizedList(new ArrayList<>());
+    /** Active tool tasks are cancelled by abort(), including blocked MCP calls. */
+    private final Set<CompletableFuture<AgentTools.ToolResult>> activeToolCalls =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public AgentV2Session(String id, LlmClient client, AgentTools tools,
                         MemoryStore dialogStore,
@@ -526,6 +529,12 @@ public class AgentV2Session {
             for (CompletableFuture<Boolean> f : pendingDecisions) {
                 f.complete(false);
             }
+        }
+        // futures.get() in the turn loop must wake up even when MCP is stuck in
+        // process startup or I/O. Interrupting the worker also closes the MCP
+        // transport through its existing exception handler.
+        for (CompletableFuture<AgentTools.ToolResult> future : activeToolCalls) {
+            future.cancel(true);
         }
     }
 
@@ -1128,20 +1137,26 @@ public class AgentV2Session {
                 for (int i = 0; i < calls.size(); i++) {
                     final int index = i;
                     final AgentProtocol.ToolCall call = calls.get(i);
-                    futures.add(CompletableFuture.supplyAsync(() -> {
+                    CompletableFuture<AgentTools.ToolResult> future = CompletableFuture.supplyAsync(() -> {
                         try {
                             return executeValidated(call, listener, index);
                         } catch (IOException e) {
                             throw new UncheckedIOException(e);
                         }
-                    }, toolExecutor));
+                    }, toolExecutor);
+                    futures.add(future);
+                    activeToolCalls.add(future);
+                    if (aborted) future.cancel(true);
                 }
                 List<AgentTools.ToolResult> results = new ArrayList<>();
                 boolean clientGone = false;
                 for (int i = 0; i < futures.size(); i++) {
+                    CompletableFuture<AgentTools.ToolResult> future = futures.get(i);
                     AgentTools.ToolResult toolResult;
                     try {
-                        toolResult = futures.get(i).get();
+                        toolResult = future.get();
+                    } catch (java.util.concurrent.CancellationException e) {
+                        toolResult = new AgentTools.ToolResult(false, "Выполнение прервано пользователем.");
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return;
@@ -1151,6 +1166,8 @@ public class AgentV2Session {
                         }
                         toolResult = new AgentTools.ToolResult(false,
                                 "Инструмент завершился с ошибкой: " + e.getCause().getMessage());
+                    } finally {
+                        activeToolCalls.remove(future);
                     }
                     if (toolResult == null) {
                         clientGone = true;

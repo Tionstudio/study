@@ -1,0 +1,1 @@
+{"timestamp":"2026-11-29T21:26:22.168015+00:00","tool":"search","arguments":{"query":"проверка B","scenario":"success"},"result":{"searchId":"8dd0768e-01ad-41e4-a4b3-d4da07e82900","query":"проверка B","scenario":"success","count":2,"items":[{"code":"USD","name":"Доллар США","value":82.27,"unit":"RUB"},{"code":"EUR","name":"Евро","value":95.41,"unit":"RUB"}]},"isError":false}
