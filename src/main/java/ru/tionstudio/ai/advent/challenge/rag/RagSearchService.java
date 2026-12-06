@@ -52,7 +52,7 @@ public final class RagSearchService {
             throw new IllegalArgumentException("Для LLM-фильтра необходимо выбрать отдельную модель в настройках базы знаний");
         }
         String originalQuery = query;
-        ObjectNode rewrite = rewriteQuery(query, relevance);
+        ObjectNode rewrite = rewriteQuery(query, relevance, request);
         query = rewrite.path("searchQuery").asText(originalQuery);
         Map<Long, Double> vector = new LinkedHashMap<>(), lexical = new LinkedHashMap<>();
         int requests = 0;
@@ -199,11 +199,41 @@ public final class RagSearchService {
         return response;
     }
 
-    private ObjectNode rewriteQuery(String original, ObjectNode config) {
+    /** Builds a standalone search query from anaphoric follow-ups without answering the question. */
+    static String rewritePrompt(String original, JsonNode request) {
+        String history = request.path("dialogueHistory").isArray()
+                ? request.path("dialogueHistory").toString() : "[]";
+        String summary = request.path("dialogueSummary").asText("");
+        return """
+                Перепиши текущий вопрос пользователя как САМОСТОЯТЕЛЬНЫЙ поисковый запрос для
+                векторного и BM25-поиска по технической документации.
+                Используй предыдущие реплики и сводку, чтобы восстановить предмет вопроса и заменить
+                все местоимения и отсылки («он», «его», «к ним», «эти значения», «такой файл»)
+                конкретными сущностями. Например, если перед вопросом «Какие требования к ним?»
+                обсуждались Администраторы, в запросе явно укажи Администраторов и операцию.
+                Не используй устаревшую тему, если текущий вопрос явно её сменил.
+                Сохрани идентификаторы, коды ошибок, названия сущностей и числа. Добавляй синонимы
+                только если они непосредственно следуют из вопроса и контекста. Не отвечай на вопрос,
+                не выдумывай факты и не добавляй пояснения. Верни только одну строку поискового запроса.
+
+                Сводка более раннего диалога (может быть пустой):
+                %s
+
+                Предыдущие реплики в формате JSON, от старых к новым:
+                %s
+
+                Текущий вопрос:
+                %s
+                """.formatted(summary, history, original);
+    }
+
+    private ObjectNode rewriteQuery(String original, ObjectNode config, JsonNode request) {
         ObjectNode result = MAPPER.createObjectNode().put("enabled", config.path("rewriteEnabled").asBoolean(false))
                 .put("status", config.path("rewriteEnabled").asBoolean(false) ? "running" : "disabled")
                 .put("model", config.path("rewriteModel").asText(""))
                 .put("originalQuery", original).put("searchQuery", original).put("fallbackToOriginal", false);
+        result.put("contextMessages", request.path("dialogueHistory").isArray()
+                ? request.path("dialogueHistory").size() : 0);
         if (!result.path("enabled").asBoolean()) return result;
         long started = System.nanoTime();
         try {
@@ -211,16 +241,7 @@ public final class RagSearchService {
             if (modelRef.isBlank()) throw new IllegalArgumentException("Не выбрана модель переформулировки");
             LlmClient client = resolveClient(modelRef);
             if (client == null) throw new IllegalArgumentException("Модель переформулировки не найдена: " + modelRef);
-            String prompt = """
-                    Перепиши вопрос пользователя как эффективный поисковый запрос для векторного
-                    и BM25-поиска по технической документации. Сохрани все идентификаторы, коды ошибок,
-                    названия сущностей и числа. Добавляй синонимы только если они непосредственно следуют
-                    из вопроса. Не отвечай на вопрос, не выдумывай факты и не добавляй пояснения.
-                    Верни только одну строку поискового запроса.
-
-                    Вопрос:
-                    %s
-                    """.formatted(original);
+            String prompt = rewritePrompt(original, request);
             LlmClient.ChatResult reply = client.chatOnce(List.of(new LlmClient.Message("user", prompt)),
                     new LlmClient.ChatOptions("none", "", null, List.of(), "none", null));
             String rewritten = reply.reply().trim();

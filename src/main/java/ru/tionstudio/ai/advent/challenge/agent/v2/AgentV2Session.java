@@ -618,6 +618,7 @@ public class AgentV2Session {
         currentRetrievalId = UUID.randomUUID().toString();
         try {
             ObjectNode request = ragRequest(MAPPER.createObjectNode().put("query", query));
+            addRagDialogueContext(request, query);
             ObjectNode result = ragSearch.context(request);
             String text = result.path("text").asText("");
             JsonNode sufficiency = result.path("stats").path("sufficiency");
@@ -661,6 +662,28 @@ public class AgentV2Session {
             listener.on("note", note);
             emitTranscript("note", note);
         }
+    }
+
+    /** Only visible dialogue turns participate in query resolution; tool output never does. */
+    private void addRagDialogueContext(ObjectNode request, String currentQuery) {
+        int end = history.size();
+        if (end > 0) {
+            Entry last = history.get(end - 1);
+            if ("user".equals(last.role()) && last.content().equals(currentQuery)) end--;
+        }
+        List<Entry> recent = new ArrayList<>();
+        for (int i = end - 1; i >= 0 && recent.size() < 6; i--) {
+            Entry entry = history.get(i);
+            if (!"user".equals(entry.role()) && !"assistant".equals(entry.role())) continue;
+            recent.add(0, entry);
+        }
+        ArrayNode context = request.putArray("dialogueHistory");
+        for (Entry entry : recent) {
+            String text = entry.content();
+            if (text.length() > 2000) text = text.substring(0, 2000) + "…";
+            context.addObject().put("role", entry.role()).put("content", text);
+        }
+        request.put("dialogueSummary", summary.length() > 4000 ? summary.substring(0, 4000) + "…" : summary);
     }
 
     private ObjectNode ragRequest(ObjectNode arguments) {

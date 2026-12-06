@@ -43,7 +43,7 @@ public final class RagSmokeTest {
                 while (matcher.find()) judgments.addObject().put("chunkId", Long.parseLong(matcher.group(1)))
                         .put("relevant", false).put("confidence", 0.2).put("reason", "synthetic rejection");
                 ObjectNode response = MAPPER.createObjectNode();
-                String answer = request.contains("Перепиши вопрос") ? "гибридный поиск" : judgments.toString();
+                String answer = request.contains("САМОСТОЯТЕЛЬНЫЙ поисковый запрос") ? "гибридный поиск" : judgments.toString();
                 response.putArray("choices").addObject().putObject("delta").put("role", "assistant")
                         .put("content", answer);
                 response.putObject("usage").put("prompt_tokens", 10).put("completion_tokens", 5).put("total_tokens", 15);

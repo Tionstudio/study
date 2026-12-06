@@ -1160,7 +1160,7 @@ public class AgentV2Controller {
             ObjectNode profile = store.profile(store.dialogProfileId(sid));
             dialog.put("profileName", profile == null ? "" : profile.path("name").asText());
             dialog.set("longTerm", store.dialogAgentConfig(sid));
-            dialog.set("turns", analysisTurns(sid));
+            dialog.set("turns", analysisTurns(store, sid));
             dialog.set("tokenSummary", analysisTokenSummary(sid));
             dialog.set("technicalCalls", analysisTechnicalCalls(sid));
             dialog.set("working", store.working(sid));
@@ -1210,32 +1210,45 @@ public class AgentV2Controller {
                     """.formatted(data.toString());
         }
         return """
-                Ты анализируешь ПОВЕДЕНИЕ ПОЛЬЗОВАТЕЛЯ И ПАМЯТИ АГЕНТА, а не функции
-                приложения и не качество его интерфейса. Используй транскрипт, журнал действий,
-                текущие слои и LLM-журнал. Отвечай по-русски в корректном Markdown.
+                Ты независимо проверяешь УЖЕ ЗАВЕРШЁННЫЙ диалог: сохранение цели, выдачу
+                источников и полноту RAG-retrieval. Отвечай по-русски в корректном Markdown.
+                Анализируй только turns: это финальные видимые ответы, сопоставленные с вопросами
+                и retrieval по turnId. Не используй промежуточные ответы и собственные знания
+                вместо переданных данных.
+
+                Для КАЖДОГО turn по порядку:
+                1. Восстанови цель текущего вопроса по предыдущим user/assistant. Местоимения
+                   («он», «его», «такой файл», «эти значения») необходимо разрешать по контексту.
+                   goalPreserved=true только если assistant отвечает именно на эту восстановленную
+                   цель, без подмены её предыдущей или посторонней задачей. Уточняющий вопрос
+                   по правильно понятой цели не считается потерей цели.
+                2. Используй hasSources и hasCitations как уже вычисленные признаки ФИНАЛЬНОГО
+                   ответа. Не считай retrievedChunks источниками, показанными пользователю.
+                3. neededChunkFound=true только если хотя бы один retrievedChunks.text содержит
+                   фактические сведения, достаточные для ответа на восстановленный вопрос.
+                   Совпадения отдельных слов и тематически близкий, но не отвечающий чанк не засчитывай.
+                   Если retrievalStatus=missing_record или empty, neededChunkFound=false.
+                   Если answerPresent=false, goalPreserved=false и ответ считается отсутствующим.
+                   Если retrievedChunks недостаточно для уверенного вывода, отметь «не удалось оценить»,
+                   а не угадывай.
 
                 Обязательная структура ответа:
-                1. «Действия пользователя» — хронология сообщений, смены настроек, ручных правок,
-                   очисток и загрузок; выдели намерения пользователя и изменения требований.
-                2. «Что попадает в слои» — конкретные данные из этого диалога в ST, sticky-фактах,
-                   WT и LT; почему они там оказались, есть ли ошибочные, лишние или потерянные данные.
-                3. «Вклад слоёв в токены» — таблица System / LT / WT / ST / User по конкретным
-                   запросам: используй фактические usage и layer_stats из журнала. Отдельно отмечай
-                   оценённые значения; не выдумывай отсутствующие числа.
-                4. «Последовательная очистка слоёв» — сценарии очистки ST, затем sticky-фактов,
-                   затем WT, затем LT. Для каждого шага укажи, какие именно данные исчезнут из
-                   контекста и на какие РЕАЛЬНЫЕ вопросы из этого диалога агент, вероятно,
-                   перестанет отвечать корректно. Приводи цитаты вопросов. Это прогноз по данным,
-                   а не результат повторного запуска — явно обозначь это.
-                5. «Проблемы и рекомендации» — потерянные ответы, противоречия, лишний расход
-                   токенов и конкретные настройки памяти/сжатия.
+                1. «Итог» — таблица с фактическими дробями: цель сохранена X/N; ответов с
+                   источниками X/N; ответов с цитатами X/N; нужный чанк найден X/N; нужный чанк
+                   не найден X/N; не удалось оценить X/N. N — число turns.
+                2. «Проверка по вопросам» — таблица: №, краткая восстановленная цель, цель
+                   сохранена (да/нет), источники (да/нет), цитаты (да/нет), нужный чанк
+                   (да/нет/не удалось оценить), краткое обоснование с chunkId.
+                3. «Контекстно-зависимые вопросы» — отдельно перечисли вопросы с местоимениями
+                   или пропущенным предметом и посчитай, в скольких цель сохранена.
+                4. «Последний вопрос» — отдельно укажи, сохранена ли цель, есть ли источники/цитаты
+                   и найден ли нужный чанк.
+                5. «Память и проблемы» — кратко: какие потери объясняются ST/WT/LT или сжатием,
+                   какие — retrieval, а какие — сформированным ответом. Используй working, facts
+                   и userActions только как подтверждение, не выдумывай отсутствующие данные.
 
-                Не делай обзор возможностей приложения, не оценивай его UI и не описывай код.
-                Требуются только краткие выводы по имеющимся данным: не повторяй исходные JSON,
-                не пересказывай диалог и не приводи длинные цитаты. Метрики пиши компактно в одну
-                строку или в таблицу, никогда не выноси знаки препинания на отдельные строки.
-                Для scope=script дополнительно сравни поведение и память диалогов между собой.
-                Если данных для вывода недостаточно, так и напиши.
+                Не повторяй ответы и чанки целиком. Не выдавай оценку за дословность цитат:
+                здесь проверяется только их наличие. Если данных недостаточно, явно так и напиши.
 
                 Данные для анализа:
                 %s
@@ -1350,27 +1363,77 @@ public class AgentV2Controller {
         return report.toString();
     }
 
-    /** Compact turn view: no repeated request messages, reasoning or raw technical payloads. */
-    private ArrayNode analysisTurns(String sid) {
+    /**
+     * Visible turns aligned by turnId. Intermediate LLM replies are deliberately excluded:
+     * otherwise a rejected completion candidate can be judged as the next question's answer.
+     * Retrieved texts are included so the analysis model can judge whether the needed chunk
+     * was actually present, rather than inferring retrieval quality from the final answer.
+     */
+    static ArrayNode analysisTurns(MemoryStore store, String sid) {
         ArrayNode turns = MAPPER.createArrayNode();
-        ArrayNode logs = store.llmLogs(sid);
-        int number = 0;
-        for (int i = logs.size() - 1; i >= 0; i--) {
-            ObjectNode log = (ObjectNode) logs.get(i);
-            if (!"chat".equals(log.path("kind").asText())) continue;
-            ObjectNode turn = turns.addObject();
-            turn.put("number", ++number);
-            String user = "";
-            for (JsonNode message : log.path("request").path("messages")) {
-                if ("user".equals(message.path("role").asText())) user = message.path("content").asText("");
-            }
-            turn.put("user", abbreviateMiddle(user, 2000));
-            turn.put("assistant", abbreviateMiddle(log.path("response").asText(""), 2000));
-            turn.set("layerTokens", log.path("layers"));
-            turn.set("usage", log.path("usage"));
-            turn.put("durationMs", log.path("durationMs").asLong());
+        Map<String, ObjectNode> byTurn = new java.util.LinkedHashMap<>();
+        for (MemoryStore.StoredEntry entry : store.loadEntriesExcept(sid, "history")) {
+            try {
+                JsonNode payload = MAPPER.readTree(entry.payload());
+                String turnId = payload.path("turnId").asText("");
+                if (turnId.isBlank()) continue;
+                ObjectNode turn = byTurn.computeIfAbsent(turnId, key -> {
+                    ObjectNode created = MAPPER.createObjectNode();
+                    created.put("turnId", key);
+                    created.put("number", byTurn.size() + 1);
+                    created.put("user", "");
+                    created.put("assistant", "");
+                    created.put("answerPresent", false);
+                    created.put("hasSources", false);
+                    created.put("hasCitations", false);
+                    created.put("retrievalStatus", "missing_record");
+                    created.putArray("answerSources");
+                    created.putArray("answerCitations");
+                    created.putArray("retrievedChunks");
+                    return created;
+                });
+                switch (entry.kind()) {
+                    case "user" -> turn.put("user", abbreviateMiddle(payload.path("text").asText(""), 2000));
+                    case "assistant" -> {
+                        turn.put("assistant", abbreviateMiddle(payload.path("text").asText(""), 4000));
+                        turn.put("answerPresent", true);
+                        turn.put("hasSources", payload.path("sources").isArray()
+                                && !payload.path("sources").isEmpty());
+                        turn.put("hasCitations", payload.path("citations").isArray()
+                                && !payload.path("citations").isEmpty());
+                        turn.set("answerSources", summarizedSources(payload.path("sources"), false));
+                        turn.set("answerCitations", payload.path("citations").isArray()
+                                ? payload.path("citations") : MAPPER.createArrayNode());
+                    }
+                    case "rag_retrieval" -> {
+                        turn.put("retrievalStatus", payload.path("error").asText("").isBlank()
+                                ? payload.path("sources").isEmpty() ? "empty" : "ok" : "error");
+                        turn.put("originalQuery", payload.path("originalQuery").asText(""));
+                        turn.put("searchQuery", payload.path("searchQuery").asText(""));
+                        turn.set("retrievedChunks", summarizedSources(payload.path("sources"), true));
+                    }
+                    default -> { }
+                }
+            } catch (Exception ignored) { }
         }
+        byTurn.values().forEach(turns::add);
         return turns;
+    }
+
+    private static ArrayNode summarizedSources(JsonNode sources, boolean includeText) {
+        ArrayNode result = MAPPER.createArrayNode();
+        if (!sources.isArray()) return result;
+        for (JsonNode source : sources) {
+            ObjectNode item = result.addObject();
+            for (String field : List.of("kbName", "source", "documentName", "section")) {
+                item.put(field, source.path(field).asText(""));
+            }
+            item.put("chunkId", source.path("chunkId").asLong());
+            item.put("position", source.path("position").asInt());
+            if (source.has("score")) item.set("score", source.path("score"));
+            if (includeText) item.put("text", abbreviateMiddle(source.path("text").asText(""), 1800));
+        }
+        return result;
     }
 
     private ObjectNode analysisTokenSummary(String sid) {
