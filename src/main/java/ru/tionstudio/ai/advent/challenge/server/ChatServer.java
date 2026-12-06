@@ -116,8 +116,14 @@ public class ChatServer {
         server.createContext("/api/presets", this::handlePresets);
         server.createContext("/api/conversations", this::handleConversations);
         server.createContext("/api/models", this::handleModels);
+        ru.tionstudio.ai.advent.challenge.rag.RagStore ragStore =
+                new ru.tionstudio.ai.advent.challenge.rag.RagStore(Path.of("rag.db"));
+        ru.tionstudio.ai.advent.challenge.rag.RagSearchService ragSearch =
+                new ru.tionstudio.ai.advent.challenge.rag.RagSearchService(ragStore);
+        new RagController(ragStore,
+                new ru.tionstudio.ai.advent.challenge.rag.RagPipeline(ragStore), ragSearch).register(server);
         new AgentV2Controller(clientsById, modelConfigs, defaultClient,
-                agentTools, permissionRegistry).register(server);
+                agentTools, permissionRegistry, ragSearch).register(server);
         server.createContext("/", this::handleStatic);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.start();

@@ -16,6 +16,7 @@ import ru.tionstudio.ai.advent.challenge.agent.v2.MemoryStore;
 import ru.tionstudio.ai.advent.challenge.agent.v2.ScheduleStore;
 import ru.tionstudio.ai.advent.challenge.config.AppConfig;
 import ru.tionstudio.ai.advent.challenge.llm.LlmClient;
+import ru.tionstudio.ai.advent.challenge.rag.RagSearchService;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -47,6 +48,7 @@ public class AgentV2Controller {
     private final List<AppConfig.ModelConfig> modelConfigs;
     private final LlmClient defaultClient;
     private final AgentTools tools;
+    private final RagSearchService ragSearch;
     private final McpManager mcpManager;
     private final MemoryStore store;
     private final ScheduleStore scheduleStore;
@@ -57,12 +59,14 @@ public class AgentV2Controller {
     public AgentV2Controller(Map<String, LlmClient> clientsById,
                              List<AppConfig.ModelConfig> modelConfigs,
                              LlmClient defaultClient, AgentTools tools,
-                             Map<String, CompletableFuture<Boolean>> permissionRegistry) {
+                             Map<String, CompletableFuture<Boolean>> permissionRegistry,
+                             RagSearchService ragSearch) {
         this.clientsById = clientsById;
         this.modelConfigs = modelConfigs;
         this.defaultClient = defaultClient;
         this.tools = tools;
         this.permissionRegistry = permissionRegistry;
+        this.ragSearch = ragSearch;
         this.store = new MemoryStore(Path.of("settings.db"));
         this.mcpManager = new McpManager(new McpServerStore(Path.of("settings.db")));
         this.scheduleStore = new ScheduleStore(Path.of("settings.db"));
@@ -250,6 +254,7 @@ public class AgentV2Controller {
     }
 
     private void applySettings(AgentV2Session session, JsonNode json) {
+        session.configureRag(json);
         List<String> mcpServerIds = new ArrayList<>();
         for (JsonNode serverId : json.path("mcpServerIds")) {
             if (serverId.isTextual() && !serverId.asText().isBlank()) mcpServerIds.add(serverId.asText());
@@ -415,7 +420,7 @@ public class AgentV2Controller {
             // Read-only history/memory requests must not replace the selected main model.
             return existing;
         }
-        AgentV2Session session = new AgentV2Session(sid, client, tools, store, permissionRegistry, mcpManager);
+        AgentV2Session session = new AgentV2Session(sid, client, tools, store, permissionRegistry, mcpManager, ragSearch);
         session.setContextWindow(contextWindow(client));
         session.setTranscriptListener(new AgentV2Session.TranscriptListener() {
             @Override

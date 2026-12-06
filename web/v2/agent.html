@@ -325,6 +325,14 @@
                         <div class="control"><label for="factsMax">Максимум sticky-фактов</label><input id="factsMax" type="number" min="5" max="500" value="50"></div>
                         <div class="control"><label for="maxToolCalls">Максимум вызовов подряд</label><input id="maxToolCalls" type="number" min="1" max="50" value="5"></div>
                         <div class="checks"><label><input id="stickyFacts" type="checkbox" checked> Sticky-факты</label><label hidden title="Конечный автомат и планирование работают всегда"><input id="planning" type="checkbox" checked> Планирование</label><label><input id="tools" type="checkbox"> Инструменты</label><div class="mcp-multiselect"><button id="mcpSelector" class="btn small" type="button" aria-haspopup="true" aria-expanded="false">MCP: нет ▼</button><div id="mcpMenu" class="mcp-menu hidden"><div id="mcpOptions"></div><div class="mcp-menu-actions"><button id="mcpSelectAll" class="btn small" type="button">Выбрать все</button><button id="mcpSelectNone" class="btn small" type="button">Снять выбор</button><button id="addMcpServer" class="btn small primary" type="button">＋ Добавить MCP</button></div></div></div><button id="mcpConnectionStatus" class="btn small" type="button" title="Подключить выбранные MCP">○ Не подключено</button></div>
+                        <div class="checks" style="align-items:end">
+                            <div class="control"><label for="ragKbId">База знаний · <a href="/rag.html" target="_blank">управление</a></label><select id="ragKbId"><option value="">Не подключена</option></select></div>
+                            <div class="control"><label for="ragMode">RAG</label><select id="ragMode"><option value="off">Выключен</option><option value="automatic">Автоматический retrieval</option><option value="tool">Инструмент rag_search</option></select></div>
+                            <div class="control"><label for="ragSearchType">Поиск</label><select id="ragSearchType"><option value="hybrid">Гибрид</option><option value="vector">Vector</option><option value="bm25">BM25</option></select></div>
+                            <div class="control"><label for="ragTopK">topK</label><input id="ragTopK" type="number" min="1" max="20" value="5"></div>
+                            <div class="control"><label for="ragMinScore">Мин. score</label><input id="ragMinScore" type="number" min="0" step="0.001" value="0"></div>
+                            <div class="control"><label for="ragMaxTokens">Бюджет токенов</label><input id="ragMaxTokens" type="number" min="100" max="20000" step="100" value="3000"></div>
+                        </div>
                         <div class="settings-actions">
                             <button id="checkGitHubMcp" class="btn" type="button" title="Запустить официальный GitHub MCP Server в Docker и проверить протокол stdio">GitHub MCP · stdio</button>
                             <button id="openScheduler" class="btn" type="button">Планировщик <span id="scheduleCount" class="chip">0</span></button>
@@ -603,7 +611,7 @@
         update_plan:'Обновление плана', complete_plan_step:'Завершение шага плана',
         skip_plan_step:'Пропуск шага плана', transition_task:'Смена этапа задачи',
         ask_user:'Уточняющий вопрос', ask_user_choice:'Запрос выбора пользователя',
-        mcp_call:'MCP-запрос'
+        mcp_call:'MCP-запрос', rag_search:'Поиск по базе знаний'
     };
     function toolLabel(tool, args = null) {
         if (tool === 'mcp_call' && args) {
@@ -813,14 +821,22 @@
             planning: overrides.planning ?? $('planning').checked,
             tools: overrides.tools ?? $('tools').checked,
             stickyFacts: overrides.stickyFacts ?? $('stickyFacts').checked,
-            mcpServerIds: overrides.mcpServerIds ?? [...selectedMcpServerIds]
+            mcpServerIds: overrides.mcpServerIds ?? [...selectedMcpServerIds],
+            ragKbId: overrides.ragKbId ?? $('ragKbId').value,
+            ragMode: overrides.ragMode ?? $('ragMode').value,
+            ragSearchType: overrides.ragSearchType ?? $('ragSearchType').value,
+            ragTopK: Number(overrides.ragTopK ?? $('ragTopK').value),
+            ragMinScore: Number(overrides.ragMinScore ?? $('ragMinScore').value),
+            ragMaxTokens: Number(overrides.ragMaxTokens ?? $('ragMaxTokens').value)
         };
     }
     function saveSettings() {
         const data = {mainModel:$('mainModel').value, analysisModel:$('analysisModel').value, compression:$('compression').value,
             windowSize:$('windowSize').value, summaryEvery:$('summaryEvery').value, stickyKeep:$('stickyKeep').value, factsMax:$('factsMax').value,
             maxToolCalls:$('maxToolCalls').value, planning:$('planning').checked, tools:$('tools').checked,
-            stickyFacts:$('stickyFacts').checked, mcpServerIds:[...selectedMcpServerIds]};
+            stickyFacts:$('stickyFacts').checked, mcpServerIds:[...selectedMcpServerIds],
+            ragKbId:$('ragKbId').value, ragMode:$('ragMode').value, ragSearchType:$('ragSearchType').value,
+            ragTopK:$('ragTopK').value, ragMinScore:$('ragMinScore').value, ragMaxTokens:$('ragMaxTokens').value};
         localStorage.setItem('agentV2Settings', JSON.stringify(data));
         updateCompressionUi();
         if (!busy) logAction('settings_change', {compression:data.compression, stickyFacts:data.stickyFacts, mainModel:data.mainModel, analysisModel:data.analysisModel, mcpServerIds:data.mcpServerIds});
@@ -982,6 +998,9 @@
                     else if (event === 'task_state') { currentMemory.taskState = data; renderTaskState(data, currentMemory.taskTransitions || []); refreshMemory(); }
                     else if (event === 'working') { currentMemory.working = data; }
                     else if (event === 'facts') { currentMemory.facts = data.facts || []; renderMemory(currentMemory); }
+                    else if (event === 'rag_retrieval') {
+                        addEventBlock('База знаний · ' + (data.sources || []).length + ' источников', data.sources || []);
+                    }
                     else if (event === 'note') addMessage(data.text, 'note');
                     else if (event === 'reply_error') {
                         if (pendingToolEl) pendingToolEl.remove();
@@ -2223,7 +2242,7 @@
         try { scriptData = JSON.parse(await file.text()); if (!Array.isArray(scriptData.dialogs)) throw new Error(); $('runScript').disabled = busy; setStatus('Скрипт загружен: ' + scriptData.dialogs.length + ' диалогов.'); logAction('script_loaded', {dialogs:scriptData.dialogs.length}); }
         catch { setStatus('Некорректный скрипт: нужен объект с массивом dialogs.', true); }
     };
-    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools']) $(id).addEventListener('change', saveSettings);
+    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragKbId','ragMode','ragSearchType','ragTopK','ragMinScore','ragMaxTokens']) $(id).addEventListener('change', saveSettings);
 
     async function restoreDialogSettings() {
         if (!sessionId) { renderScheduleList(); return; }
@@ -2231,7 +2250,8 @@
         const settings = await response.json();
         if (response.ok && Object.keys(settings).length) {
             const mapping = {model:'mainModel', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
-                stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts'};
+                stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts',
+                ragKbId:'ragKbId', ragMode:'ragMode', ragSearchType:'ragSearchType', ragTopK:'ragTopK', ragMinScore:'ragMinScore', ragMaxTokens:'ragMaxTokens'};
             for (const [key,id] of Object.entries(mapping)) if (settings[key] !== undefined && $(id)) {
                 if ($(id).type === 'checkbox') $(id).checked = settings[key]; else $(id).value = settings[key];
             }
@@ -2241,7 +2261,15 @@
         await loadSchedules();
     }
 
+    async function loadKnowledgeBases() {
+        const response = await fetch('/api/rag/knowledge-bases');
+        const items = response.ok ? await response.json() : [];
+        $('ragKbId').innerHTML = '<option value="">Не подключена</option>' + items.filter(x => x.active)
+            .map(x => '<option value="' + escapeHtml(x.id) + '">' + escapeHtml(x.name) + '</option>').join('');
+    }
+
     async function init() {
+        await loadKnowledgeBases();
         const response = await fetch('/api/models'); const data = await response.json();
         for (const select of [$('mainModel'), $('analysisModel')]) select.innerHTML = (data.models || []).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
         $('mainModel').value = data.default; const analysis = (data.models || []).find(m => m.model === data.analysisModel); $('analysisModel').value = analysis?.id || data.default;
