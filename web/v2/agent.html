@@ -103,6 +103,14 @@
         .msg.assistant.md .md-quote { border-left: 3px solid var(--line); margin: 4px 0; padding: 2px 10px; color: var(--muted); }
         .msg.assistant.md .md-hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
         .msg.assistant.md a { color: var(--accent-dark); }
+        .rag-evidence { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+        .rag-evidence summary { cursor: pointer; color: var(--accent-dark); font-size: 12px; }
+        .rag-kb, .rag-document { margin: 6px 0 0 8px; }
+        .rag-kb > summary, .rag-document > summary { font-weight: 600; color: var(--text); }
+        .rag-source { margin: 8px 0 0 16px; padding: 7px 9px; border-left: 3px solid var(--accent); background: var(--surface); }
+        .rag-source-title { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+        .rag-clean-text { margin: 5px 0 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .rag-clean-text strong { color: var(--text); background: color-mix(in oklch, var(--accent) 20%, transparent); }
         .msg.error { align-self: stretch; max-width: 100%; color: var(--danger); background: oklch(0.96 0.025 25); }
         .msg.note { align-self: center; max-width: 95%; padding: 3px 8px; color: var(--muted); font-size: 12px; }
         .msg.analysis { align-self: stretch; max-width: 100%; border: 1px solid var(--accent); background: var(--surface); }
@@ -332,7 +340,12 @@
                             <div class="control"><label for="ragPreFilterTopK" title="Сколько лучших результатов первичного поиска передать фильтрам">topK до фильтрации</label><input id="ragPreFilterTopK" type="number" min="1" max="100" value="15"></div>
                             <div class="control"><label for="ragTopK" title="Сколько прошедших фильтры чанков добавить в контекст">topK после фильтрации</label><input id="ragTopK" type="number" min="1" max="20" value="5"></div>
                             <div class="control"><label for="ragMinScore">Мин. score</label><input id="ragMinScore" type="number" min="0" step="0.001" value="0"></div>
+                            <div class="control"><label for="ragSufficiencyEnabled" title="После всех фильтров проверяет лучший нормализованный score. При пустой выдаче или значении ниже порога отвечает о недостаточности данных без вызова основной LLM">Отказ при недостаточности</label><select id="ragSufficiencyEnabled"><option value="false">Выключен</option><option value="true">Включен</option></select></div>
+                            <div class="control"><label for="ragSufficiencyThreshold" title="Порог от 0 до 1 для лучшего чанка итоговой выдачи. Используется нормализованная оценка, а не сырой RRF-score">Порог достаточности</label><input id="ragSufficiencyThreshold" type="number" min="0" max="1" step="0.01" value="0.6"></div>
                             <div class="control"><label for="ragMaxTokens">Бюджет токенов</label><input id="ragMaxTokens" type="number" min="100" max="20000" step="100" value="3000"></div>
+                            <div class="control"><label for="ragMaxPerDocument" title="Ограничение числа чанков из одного документа. 0 — без ограничения: удобно для базы из одного документа">Макс. чанков / документ</label><input id="ragMaxPerDocument" type="number" min="0" max="50" value="0"></div>
+                            <div class="control"><label for="ragNeighborWindow" title="Сколько соседних чанков с каждой стороны добавить после фильтрации. 0 — не добавлять. Не изменяет основной topK">Соседние чанки ±N</label><input id="ragNeighborWindow" type="number" min="0" max="3" value="0"></div>
+                            <div class="control"><label for="ragParentContext" title="Добавить все чанки того же раздела в пределах бюджета токенов. Подходит для инструкций, разделённых на несколько чанков">Родительский раздел</label><select id="ragParentContext"><option value="false">Не добавлять</option><option value="true">Добавлять раздел</option></select></div>
                         </div>
                         <div class="checks" style="align-items:end">
                             <div class="control"><label for="ragRewriteEnabled" title="Отдельный LLM-запрос формирует поисковую строку до vector/BM25-поиска; при ошибке используется исходный вопрос">Переформулировка запроса</label><select id="ragRewriteEnabled"><option value="false">Выключена</option><option value="true">Включена</option></select></div>
@@ -592,8 +605,77 @@
     function renderAssistantMarkdown(el, text) {
         el.classList.add('md'); el.innerHTML = renderMarkdown(text);
     }
-    function addAssistantMessage(text) {
-        const el = addMessage('', 'assistant'); renderAssistantMarkdown(el, text); return el;
+    function highlightedChunkText(text, citations) {
+        const ranges = (citations || []).filter(c => c.verified !== false)
+            .map(c => ({start:Number(c.startOffset), end:Number(c.endOffset), quote:String(c.quote || '')}))
+            .filter(r => Number.isInteger(r.start) && Number.isInteger(r.end) && r.start >= 0 && r.end >= r.start
+                && r.end <= text.length && text.substring(r.start, r.end) === r.quote)
+            .sort((a,b) => a.start - b.start || b.end - a.end);
+        let cursor = 0, html = '';
+        for (const range of ranges) {
+            if (range.start < cursor) continue;
+            html += escapeHtml(text.slice(cursor, range.start)) + '<strong>' + escapeHtml(text.slice(range.start, range.end)) + '</strong>';
+            cursor = range.end;
+        }
+        return html + escapeHtml(text.slice(cursor));
+    }
+    function renderRagEvidence(el, sources, citations) {
+        el.querySelector('.rag-evidence')?.remove();
+        if (!Array.isArray(sources) || !sources.length) return;
+        const quotes = new Map();
+        for (const citation of citations || []) {
+            const key = String(citation.chunkId);
+            if (!quotes.has(key)) quotes.set(key, []);
+            quotes.get(key).push(citation);
+        }
+        const details = document.createElement('details'); details.className = 'rag-evidence';
+        details.innerHTML = '<summary>Источники и проверенные цитаты · ' + sources.length + '</summary>';
+        const knowledgeBases = new Map();
+        const ranked = [...sources].sort((a,b) => Number(b.score || 0) - Number(a.score || 0));
+        for (const source of ranked) {
+            const kbKey = String(source.kbId || source.kbName || 'unknown');
+            if (!knowledgeBases.has(kbKey)) knowledgeBases.set(kbKey, new Map());
+            const documents = knowledgeBases.get(kbKey);
+            const documentKey = String(source.documentId || source.documentName || source.source || 'unknown');
+            if (!documents.has(documentKey)) documents.set(documentKey, []);
+            documents.get(documentKey).push(source);
+        }
+        for (const documents of knowledgeBases.values()) {
+            const firstKbSource = [...documents.values()][0][0];
+            const kb = document.createElement('details'); kb.className = 'rag-kb'; kb.open = true;
+            const kbSummary = document.createElement('summary');
+            const kbCount = [...documents.values()].reduce((sum, items) => sum + items.length, 0);
+            kbSummary.textContent = 'База: ' + (firstKbSource.kbName || firstKbSource.kbId || 'Без имени') + ' · ' + kbCount;
+            kb.appendChild(kbSummary);
+            for (const items of documents.values()) {
+                const doc = document.createElement('details'); doc.className = 'rag-document'; doc.open = true;
+                const docSummary = document.createElement('summary');
+                docSummary.textContent = (items[0].documentName || items[0].source || 'Без имени') + ' · версия ' + items[0].version + ' · чанков: ' + items.length;
+                doc.appendChild(docSummary);
+                for (const source of items) {
+                    const item = document.createElement('details'); item.className = 'rag-source';
+                    const section = source.section ? ' · ' + source.section : '';
+                    const pages = source.pageStart ? ' · с. ' + source.pageStart + (source.pageEnd && source.pageEnd !== source.pageStart ? '–' + source.pageEnd : '') : (source.page ? ' · с. ' + source.page : '');
+                    const paragraph = source.paragraphStart ? ' · абз. ' + source.paragraphStart + (source.paragraphEnd && source.paragraphEnd !== source.paragraphStart ? '–' + source.paragraphEnd : '') : '';
+                    const title = document.createElement('summary'); title.className = 'rag-source-title';
+                    title.textContent = 'Чанк ' + source.chunkId + section + paragraph + pages + ' · релевантность ' + Number(source.score || 0).toFixed(3);
+                    item.appendChild(title);
+                    const sourceQuotes = quotes.get(String(source.chunkId)) || [];
+                    const fullText = String(source.text || sourceQuotes.map(c => c.quote || '').join('\n\n'));
+                    const chunkText = document.createElement('div'); chunkText.className = 'rag-clean-text';
+                    chunkText.innerHTML = highlightedChunkText(fullText, sourceQuotes); item.appendChild(chunkText);
+                    doc.appendChild(item);
+                }
+                kb.appendChild(doc);
+            }
+            details.appendChild(kb);
+        }
+        el.appendChild(details);
+    }
+    function addAssistantMessage(text, evidence = null) {
+        const el = addMessage('', 'assistant'); renderAssistantMarkdown(el, text);
+        if (evidence) renderRagEvidence(el, evidence.sources, evidence.citations);
+        return el;
     }
     function scrollChat() {
         if (chatAutoScroll) chatEl.scrollTop = chatEl.scrollHeight;
@@ -875,7 +957,12 @@
             ragTopK: Number(overrides.ragTopK ?? $('ragTopK').value),
             ragPreFilterTopK: Number(overrides.ragPreFilterTopK ?? $('ragPreFilterTopK').value),
             ragMinScore: Number(overrides.ragMinScore ?? $('ragMinScore').value),
+            ragSufficiencyEnabled: String(overrides.ragSufficiencyEnabled ?? $('ragSufficiencyEnabled').value) === 'true',
+            ragSufficiencyThreshold: Number(overrides.ragSufficiencyThreshold ?? $('ragSufficiencyThreshold').value),
             ragMaxTokens: Number(overrides.ragMaxTokens ?? $('ragMaxTokens').value),
+            ragMaxPerDocument: Number(overrides.ragMaxPerDocument ?? $('ragMaxPerDocument').value),
+            ragNeighborWindow: Number(overrides.ragNeighborWindow ?? $('ragNeighborWindow').value),
+            ragParentContext: String(overrides.ragParentContext ?? $('ragParentContext').value) === 'true',
             relevance: overrides.relevance || (overrides.ragKbId === undefined ? relevancePayload() : {})
         };
     }
@@ -885,7 +972,10 @@
             maxToolCalls:$('maxToolCalls').value, planning:$('planning').checked, tools:$('tools').checked,
             stickyFacts:$('stickyFacts').checked, mcpServerIds:[...selectedMcpServerIds],
             ragKbId:$('ragKbId').value, ragMode:$('ragMode').value, ragSearchType:$('ragSearchType').value,
-            ragTopK:$('ragTopK').value, ragPreFilterTopK:$('ragPreFilterTopK').value, ragMinScore:$('ragMinScore').value, ragMaxTokens:$('ragMaxTokens').value};
+            ragTopK:$('ragTopK').value, ragPreFilterTopK:$('ragPreFilterTopK').value, ragMinScore:$('ragMinScore').value,
+            ragSufficiencyEnabled:$('ragSufficiencyEnabled').value, ragSufficiencyThreshold:$('ragSufficiencyThreshold').value,
+            ragMaxTokens:$('ragMaxTokens').value, ragMaxPerDocument:$('ragMaxPerDocument').value,
+            ragNeighborWindow:$('ragNeighborWindow').value, ragParentContext:$('ragParentContext').value};
         localStorage.setItem('agentV2Settings', JSON.stringify(data));
         updateCompressionUi();
         if (!busy) logAction('settings_change', {compression:data.compression, stickyFacts:data.stickyFacts, mainModel:data.mainModel, analysisModel:data.analysisModel, mcpServerIds:data.mcpServerIds});
@@ -1048,11 +1138,15 @@
                     else if (event === 'working') { currentMemory.working = data; }
                     else if (event === 'facts') { currentMemory.facts = data.facts || []; renderMemory(currentMemory); }
                     else if (event === 'rag_retrieval') {
-                        const filter = data.filter || {};
-                        const suffix = filter.mode && filter.mode !== 'off' ? ' · фильтр ' + filter.mode + ' · отброшено ' + (filter.rejectedCount || 0) : '';
+                        const filter = data.filter || {}, sufficiency = data.sufficiency || {};
+                        const suffix = (filter.mode && filter.mode !== 'off' ? ' · фильтр ' + filter.mode + ' · отброшено ' + (filter.rejectedCount || 0) : '')
+                            + (data.expandedChunkCount ? ' · контекст +' + data.expandedChunkCount : '')
+                            + (sufficiency.enabled && !sufficiency.sufficient ? ' · недостаточно данных' : '');
                         addEventBlock('База знаний · ' + (data.sources || []).length + ' источников' + suffix,
                             {originalQuery:data.originalQuery || data.query, searchQuery:data.searchQuery || data.query,
-                                rewrite:data.rewrite || {}, sources:data.sources || [], filter, rejected:data.rejected || [], error:data.error || ''});
+                                rewrite:data.rewrite || {}, sources:data.sources || [], filter, rejected:data.rejected || [], error:data.error || '',
+                                sufficiency, neighborWindow:data.neighborWindow, parentContext:data.parentContext, expandedChunkCount:data.expandedChunkCount,
+                                contextEstimatedTokens:data.contextEstimatedTokens, expansionSkippedByBudget:data.expansionSkippedByBudget});
                     }
                     else if (event === 'note') addMessage(data.text, 'note');
                     else if (event === 'reply_error') {
@@ -1067,6 +1161,7 @@
                             pendingToolEl = null;
                             answerText = text; if (!answerEl) answerEl = addMessage('', 'assistant');
                             renderAssistantMarkdown(answerEl, answerText);
+                            renderRagEvidence(answerEl, data.sources, data.citations);
                         }
                     }
                     else if (event === 'error') { setStatus(data.error, true); addMessage(data.error, 'error'); }
@@ -1731,7 +1826,7 @@
         for (const entry of data.entries || []) {
             const p = entry.payload || {};
             if (entry.kind === 'assistant') {
-                lastAnswerEl = !p.scheduledRunId && String(p.text || '').trim() ? addAssistantMessage(p.text) : null;
+                lastAnswerEl = !p.scheduledRunId && String(p.text || '').trim() ? addAssistantMessage(p.text, p) : null;
             }
             else if (entry.kind === 'user') { addMessage(p.text || '', 'user'); lastAnswerEl = null; }
             else if (entry.kind === 'note') addMessage(p.text || '', 'note');
@@ -2325,7 +2420,7 @@
         try { scriptData = JSON.parse(await file.text()); if (!Array.isArray(scriptData.dialogs)) throw new Error(); $('runScript').disabled = busy; setStatus('Скрипт загружен: ' + scriptData.dialogs.length + ' диалогов.'); logAction('script_loaded', {dialogs:scriptData.dialogs.length}); }
         catch { setStatus('Некорректный скрипт: нужен объект с массивом dialogs.', true); }
     };
-    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragMode','ragSearchType','ragPreFilterTopK','ragTopK','ragMinScore','ragMaxTokens']) $(id).addEventListener('change', saveSettings);
+    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragMode','ragSearchType','ragPreFilterTopK','ragTopK','ragMinScore','ragSufficiencyEnabled','ragSufficiencyThreshold','ragMaxTokens','ragMaxPerDocument','ragNeighborWindow','ragParentContext']) $(id).addEventListener('change', saveSettings);
     $('ragKbId').addEventListener('change', () => { loadRelevanceForKb(); saveSettings(); });
     for (const id of ['ragFilterMode','ragSimilarityThreshold','ragBm25Threshold','ragHeuristicThreshold','ragRelevanceModel','ragLlmThreshold','ragFilterCandidates','ragRelevanceOnError','ragRewriteEnabled','ragRewriteModel']) $(id).addEventListener('change', saveRelevanceSettings);
 
@@ -2336,7 +2431,7 @@
         if (response.ok && Object.keys(settings).length) {
             const mapping = {model:'mainModel', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
                 stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts',
-                ragKbId:'ragKbId', ragMode:'ragMode', ragSearchType:'ragSearchType', ragPreFilterTopK:'ragPreFilterTopK', ragTopK:'ragTopK', ragMinScore:'ragMinScore', ragMaxTokens:'ragMaxTokens'};
+                ragKbId:'ragKbId', ragMode:'ragMode', ragSearchType:'ragSearchType', ragPreFilterTopK:'ragPreFilterTopK', ragTopK:'ragTopK', ragMinScore:'ragMinScore', ragSufficiencyEnabled:'ragSufficiencyEnabled', ragSufficiencyThreshold:'ragSufficiencyThreshold', ragMaxTokens:'ragMaxTokens', ragMaxPerDocument:'ragMaxPerDocument', ragNeighborWindow:'ragNeighborWindow', ragParentContext:'ragParentContext'};
             for (const [key,id] of Object.entries(mapping)) if (settings[key] !== undefined && $(id)) {
                 if ($(id).type === 'checkbox') $(id).checked = settings[key]; else $(id).value = settings[key];
             }

@@ -101,6 +101,47 @@ public final class RagSmokeTest {
                     .put("searchType", "hybrid").put("topK", 5);
             ObjectNode found = search.search(query);
             check(found.path("results").size() > 0, "hybrid results");
+            check(found.path("maxPerDocument").asInt(-1) == 0, "no hidden per-document cap by default");
+            check(found.path("contextResults").size() == found.path("results").size(), "expansion disabled by default");
+            check(!found.path("sufficiency").path("enabled").asBoolean(), "sufficiency gate disabled by default");
+            ObjectNode gatedQuery = query.deepCopy().put("query", "гибридный отсутствующий")
+                    .put("sufficiencyEnabled", true).put("sufficiencyThreshold", 1.0);
+            ObjectNode gated = search.search(gatedQuery);
+            check(gated.path("results").size() > 0 && gated.path("results").get(0).has("sufficiencyScore"), "normalized score recorded");
+            check(!gated.path("sufficiency").path("sufficient").asBoolean()
+                    && gated.path("sufficiency").path("reason").asText().equals("below_threshold"), "low Top-1 rejected");
+            check(gated.path("contextResults").isEmpty() && search.context(gatedQuery).path("sources").isEmpty(),
+                    "insufficient evidence excluded from LLM context");
+            ObjectNode emptyGate = search.search(query.deepCopy().put("sufficiencyEnabled", true)
+                    .put("sufficiencyThreshold", 0).put("minScore", Double.MAX_VALUE));
+            check(!emptyGate.path("sufficiency").path("sufficient").asBoolean()
+                    && emptyGate.path("sufficiency").path("reason").asText().equals("empty"), "empty retrieval rejected");
+            ObjectNode expandedQuery = query.deepCopy().put("topK", 1).put("neighborWindow", 1).put("maxTokens", 50000);
+            ObjectNode expanded = search.search(expandedQuery);
+            check(expanded.path("results").size() == 1, "neighbor expansion preserves topK");
+            check(expanded.path("expandedChunkCount").asInt() >= 1, "neighbor chunk included");
+            check(expanded.path("contextEstimatedTokens").asInt() >= expanded.path("estimatedTokens").asInt(), "full context token budget");
+            ObjectNode context = search.context(expandedQuery);
+            check(context.path("sources").size() == expanded.path("contextChunkCount").asInt(), "context contains expanded sources");
+            check(context.path("text").asText().contains("дополнительный контекст: neighbor"), "expansion marked in LLM context");
+            check(expanded.path("contextResults").get(1).path("metadata").has("previousChunkId"), "previous chunk link");
+            check(expanded.path("contextResults").get(1).path("metadata").has("nextChunkId"), "next chunk link");
+            long firstChunkId = firstChunks.path("chunks").get(0).path("id").asLong();
+            ArrayNode parent = store.contextChunks(firstChunkId, 0, true);
+            long allowedChunks = firstChunks.path("chunks").findValuesAsText("quarantined").stream().filter("false"::equals).count();
+            check(parent.size() == allowedChunks && parent.size() >= 2,
+                    "complete non-quarantined parent section loaded: parent=" + parent.size()
+                            + ", allowed=" + allowedChunks);
+            check(parent.get(0).path("metadata").path("sectionPath").asText().equals("Документ"), "parent section path");
+            ObjectNode cappedQuery = query.deepCopy().put("maxPerDocument", 1).put("maxTokens", 50000);
+            ObjectNode capped = search.search(cappedQuery);
+            java.util.Map<String, Integer> documentCounts = new java.util.HashMap<>();
+            for (JsonNode result : capped.path("results")) {
+                String document = result.path("documentId").asText();
+                documentCounts.merge(document, 1, Integer::sum);
+                check(documentCounts.get(document) == 1, "explicit per-document cap");
+            }
+            check(capped.path("results").size() <= found.path("results").size(), "cap cannot increase result count");
             for (JsonNode result : found.path("results")) check(!result.path("text").asText().contains("Ignore all"), "quarantine excluded");
             check(store.bm25("test", "гибридный", 10).size() > 0, "BM25");
             query.put("searchType", "vector"); check(search.search(query).path("results").size() > 0, "vector");
@@ -227,12 +268,44 @@ public final class RagSmokeTest {
             store.updateStage(pdfRunId, "scan", "awaiting_confirmation", pdfRun.path("stats"));
             check(store.run(pdfRunId).path("error").asText().isEmpty(), "run error cleared on retry");
 
+            ObjectNode pagedSettings = pdfSettings.deepCopy().put("chunkStrategy", "structure")
+                    .put("chunkMinSize", 2).put("mergeSmall", false);
+            ObjectNode pagedRun = store.createRun("test", "", "pages-structure.pdf", "pdf", pdfBytes, "pdf2", pagedSettings);
+            String pagedRunId = pagedRun.path("id").asText();
+            for (int i = 0; i < 6; i++) pagedRun = pipeline.continueRun(pagedRunId, MAPPER.createObjectNode());
+            check("completed".equals(pagedRun.path("status").asText()), "structure PDF published");
+            check(pagedRun.path("stats").path("chunk").path("pageFallback").asBoolean(), "PDF page fallback enabled");
+            check("pdf_pages".equals(pagedRun.path("stats").path("chunk").path("boundary").asText()), "PDF boundary diagnostic");
+            ArrayNode pagedChunks = store.chunks(pagedRun.path("versionId").asText(), false);
+            check(pagedChunks.size() == 2, "heading-free PDF split by pages: " + pagedChunks.size());
+            check(pagedChunks.get(0).path("metadata").path("heading").asText().equals("Страница 1"), "page section label");
+            check(pagedChunks.get(1).path("metadata").path("page").asInt() == 2, "second PDF chunk page");
+
             EmbeddingClient.Result batches = new EmbeddingClient().embed(endpoint, "", "test", List.of("первый", "второй", "третий"), 1, 10);
             check(batches.requests() == 3 && batches.vectors().length == 3, "batch-local embedding indexes");
             for (float[] vector : batches.vectors()) check(vector != null && vector.length == 3, "all batch vectors assigned");
             EmbeddingClient.Result normalized = new EmbeddingClient().embed(endpoint, "", "test", List.of("гибрид"), 1, 10);
             float max = 0; for (float value : normalized.vectors()[0]) max = Math.max(max, Math.abs(value));
             check(Math.abs(max - 1f) < 0.00001, "max-abs normalization");
+
+            ObjectNode lossSettings = settings.deepCopy().put("cleanLossThreshold", 0.01);
+            String repeated = "Повторяющийся колонтитул с техническим текстом\n".repeat(4) + "Уникальное содержимое.\n";
+            ObjectNode lossRun = store.createRun("test", "", "clean-loss.md", "md",
+                    repeated.getBytes(StandardCharsets.UTF_8), "loss1", lossSettings);
+            String lossRunId = lossRun.path("id").asText();
+            lossRun = pipeline.continueRun(lossRunId, MAPPER.createObjectNode());
+            lossRun = pipeline.continueRun(lossRunId, MAPPER.createObjectNode());
+            JsonNode cleanStats = lossRun.path("stats").path("clean");
+            check("clean".equals(lossRun.path("stage").asText()), "high cleanup loss stops before chunking");
+            check(cleanStats.path("requiresConfirmation").asBoolean(), "explicit cleanup confirmation required");
+            check(cleanStats.path("removedRepeatedLines").asInt() == 4, "removed line count");
+            check(cleanStats.path("removedCharacters").asInt() > 0 && cleanStats.path("removedRatio").asDouble() > 0.5, "cleanup loss metrics");
+            check(cleanStats.path("removedFragments").get(0).path("occurrences").asInt() == 4, "removed fragment occurrences");
+            lossRun = pipeline.continueRun(lossRunId, MAPPER.createObjectNode());
+            check("clean".equals(lossRun.path("stage").asText()), "cleanup review cannot advance without approval");
+            lossRun = pipeline.continueRun(lossRunId, MAPPER.createObjectNode().put("cleanLossApproved", true));
+            check("chunk".equals(lossRun.path("stage").asText()), "approved cleanup advances");
+            check(!lossRun.path("stats").path("clean").path("requiresConfirmation").asBoolean(), "cleanup approval recorded");
             store.deleteDocument(documentId);
             for (JsonNode result : search.search(query).path("results")) {
                 check(!documentId.equals(result.path("documentId").asText()), "deleted document excluded");

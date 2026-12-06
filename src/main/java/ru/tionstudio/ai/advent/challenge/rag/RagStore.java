@@ -282,7 +282,39 @@ public final class RagStore {
     public List<VectorResult> vectorSearch(String kbId,byte[] query,int limit){List<VectorResult> out=new ArrayList<>();try(Connection c=connect()){String table;try(PreparedStatement ps=c.prepareStatement("SELECT table_name FROM rag_vector_indexes WHERE kb_id=?")){ps.setString(1,kbId);try(ResultSet rs=ps.executeQuery()){if(!rs.next())return out;table=rs.getString(1);}}try(PreparedStatement ps=c.prepareStatement("SELECT rowid,distance FROM "+table+" WHERE embedding MATCH ? AND k=?")){ps.setBytes(1,query);ps.setInt(2,Math.max(limit,limit*5));try(ResultSet rs=ps.executeQuery()){while(rs.next())out.add(new VectorResult(rs.getLong(1),Math.max(0,1-rs.getDouble(2))));}}}catch(SQLException e){throw sql(e);}return out;}
     public record VectorResult(long chunkId,double score){}
     public ArrayNode bm25(String kbId,String query,int limit){ArrayNode out=MAPPER.createArrayNode();String match=ftsQuery(query);if(match.isBlank())return out;String sql="SELECT c.id,bm25(rag_chunks_fts) rank FROM rag_chunks_fts JOIN rag_chunks c ON c.id=rag_chunks_fts.rowid JOIN rag_versions v ON v.id=c.version_id JOIN rag_documents d ON d.id=v.document_id JOIN rag_kb k ON k.id=d.kb_id WHERE rag_chunks_fts MATCH ? AND d.kb_id=? AND d.active=1 AND k.active=1 AND v.id=d.current_version_id AND v.status='published' AND v.active=1 AND c.quarantined=0 ORDER BY rank LIMIT ?";try(Connection c=connect();PreparedStatement ps=c.prepareStatement(sql)){ps.setString(1,match);ps.setString(2,kbId);ps.setInt(3,limit);try(ResultSet rs=ps.executeQuery()){while(rs.next())out.add(MAPPER.createObjectNode().put("chunkId",rs.getLong(1)).put("score",Math.max(0,-rs.getDouble(2))/(1.0+Math.max(0,-rs.getDouble(2)))));}}catch(SQLException e){throw sql(e);}return out;}
-    public ObjectNode chunkResult(long id){try(Connection c=connect();PreparedStatement ps=c.prepareStatement("SELECT c.*,d.id document_id,d.name document_name,v.id version_id,v.number FROM rag_chunks c JOIN rag_versions v ON v.id=c.version_id JOIN rag_documents d ON d.id=v.document_id JOIN rag_kb k ON k.id=d.kb_id WHERE c.id=? AND d.active=1 AND k.active=1 AND v.id=d.current_version_id AND v.status='published' AND v.active=1 AND c.quarantined=0")){ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){if(!rs.next())return null;ObjectNode item=MAPPER.createObjectNode();item.put("chunkId",id).put("documentId",rs.getString("document_id")).put("documentName",rs.getString("document_name")).put("versionId",rs.getString("version_id")).put("version",rs.getInt("number")).put("text",rs.getString("text"));item.set("metadata",json(rs.getString("metadata_json")));return item;}}catch(SQLException e){throw sql(e);}}
+    public ObjectNode chunkResult(long id){try(Connection c=connect();PreparedStatement ps=c.prepareStatement("SELECT c.*,d.id document_id,d.name document_name,k.id kb_id,k.name kb_name,v.id version_id,v.number,v.cleaned_markdown FROM rag_chunks c JOIN rag_versions v ON v.id=c.version_id JOIN rag_documents d ON d.id=v.document_id JOIN rag_kb k ON k.id=d.kb_id WHERE c.id=? AND d.active=1 AND k.active=1 AND v.id=d.current_version_id AND v.status='published' AND v.active=1 AND c.quarantined=0")){ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){if(!rs.next())return null;ObjectNode item=MAPPER.createObjectNode();item.put("chunkId",id).put("kbId",rs.getString("kb_id")).put("kbName",rs.getString("kb_name")).put("documentId",rs.getString("document_id")).put("documentName",rs.getString("document_name")).put("versionId",rs.getString("version_id")).put("version",rs.getInt("number")).put("position",rs.getInt("position")).put("text",rs.getString("text"));ObjectNode metadata=(ObjectNode)json(rs.getString("metadata_json"));int start=metadata.path("start").asInt(-1);if(start>=0&&!metadata.has("paragraphStart")){int end=Math.max(start,metadata.path("end").asInt(start+1)-1);metadata.put("paragraphStart",paragraphAt(rs.getString("cleaned_markdown"),start)).put("paragraphEnd",paragraphAt(rs.getString("cleaned_markdown"),end));}item.set("metadata",metadata);return item;}}catch(SQLException e){throw sql(e);}}
+    private static int paragraphAt(String document,int position){if(document==null||document.isBlank())return 0;int paragraph=1;var matcher=java.util.regex.Pattern.compile("\\r?\\n\\s*\\r?\\n").matcher(document);while(matcher.find()&&matcher.start()<position)paragraph++;return paragraph;}
+
+    /** Same published version only. Parent context is the complete chunk sequence with the same heading. */
+    public ArrayNode contextChunks(long id, int neighborWindow, boolean parentContext) {
+        ObjectNode anchor = chunkResult(id);
+        ArrayNode out = MAPPER.createArrayNode();
+        if (anchor == null) return out;
+        String sql = "SELECT c.id,c.position FROM rag_chunks c JOIN rag_versions v ON v.id=c.version_id JOIN rag_documents d ON d.id=v.document_id "
+                + "WHERE c.version_id=? AND c.quarantined=0 AND v.id=d.current_version_id AND v.status='published' AND v.active=1 AND d.active=1 ORDER BY c.position";
+        List<ObjectNode> chunks = new ArrayList<>();
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, anchor.path("versionId").asText());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) chunks.add(MAPPER.createObjectNode().put("id", rs.getLong(1)).put("position", rs.getInt(2)));
+            }
+        } catch (SQLException e) { throw sql(e); }
+        String heading = anchor.path("metadata").path("heading").asText("");
+        int position = anchor.path("position").asInt();
+        for (int i = 0; i < chunks.size(); i++) {
+            ObjectNode current = chunks.get(i);
+            ObjectNode full = chunkResult(current.path("id").asLong());
+            if (full == null) continue;
+            ObjectNode metadata = (ObjectNode) full.get("metadata");
+            metadata.put("previousChunkId", i > 0 ? chunks.get(i - 1).path("id").asLong() : 0)
+                    .put("nextChunkId", i + 1 < chunks.size() ? chunks.get(i + 1).path("id").asLong() : 0)
+                    .put("sectionPath", metadata.path("heading").asText(""));
+            boolean selected = Math.abs(current.path("position").asInt() - position) <= neighborWindow
+                    || parentContext && full.path("metadata").path("heading").asText("").equals(heading);
+            if (selected) out.add(full);
+        }
+        return out;
+    }
     private static String ftsQuery(String query){String[] parts=query.toLowerCase().split("[^\\p{L}\\p{N}_]+");List<String> tokens=new ArrayList<>();for(String p:parts)if(!p.isBlank())tokens.add("\""+p.replace("\"","\"\"")+"\"");return String.join(" OR ",tokens);}
 
     private static JsonNode json(String text){try{return MAPPER.readTree(text==null||text.isBlank()?"{}":text);}catch(Exception e){return MAPPER.createObjectNode();}}

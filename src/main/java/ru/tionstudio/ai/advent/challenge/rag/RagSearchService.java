@@ -37,7 +37,12 @@ public final class RagSearchService {
         int preFilterTopK = Math.max(topK, Math.min(100, request.path("preFilterTopK").asInt(Math.max(topK * 3, 10))));
         double minScore = request.path("minScore").asDouble(0);
         int maxTokens = Math.max(100, Math.min(50_000, request.path("maxTokens").asInt(3000)));
-        int maxPerDocument = Math.max(1, Math.min(20, request.path("maxPerDocument").asInt(3)));
+        // Zero means no per-document cap: topK must remain effective for single-document bases.
+        int maxPerDocument = Math.max(0, Math.min(50, request.path("maxPerDocument").asInt(0)));
+        int neighborWindow = Math.max(0, Math.min(3, request.path("neighborWindow").asInt(0)));
+        boolean parentContext = request.path("parentContext").asBoolean(false);
+        boolean sufficiencyEnabled = request.path("sufficiencyEnabled").asBoolean(false);
+        double sufficiencyThreshold = Math.max(0, Math.min(1, request.path("sufficiencyThreshold").asDouble(0.6)));
         int candidates = Math.min(100, Math.max(preFilterTopK, Math.max(topK * 5, 20)));
         ObjectNode kb = store.knowledgeBase(kbId);
         ObjectNode relevance = relevanceConfig(kb.path("relevance"), request);
@@ -77,7 +82,8 @@ public final class RagSearchService {
         response.put("kbId", kbId).put("query", query).put("originalQuery", originalQuery).put("searchType", type)
                 .put("requests", requests).put("tokens", tokens).put("tokensExact", exactTokens);
         response.set("rewrite", rewrite);
-        response.put("candidateCount", scores.size()).put("preFilterTopK", preFilterTopK).put("postFilterTopK", topK);
+        response.put("candidateCount", scores.size()).put("preFilterTopK", preFilterTopK).put("postFilterTopK", topK)
+                .put("maxPerDocument", maxPerDocument);
         ObjectNode filter = response.putObject("filter");
         filter.put("mode", filterMode).put("model", relevance.path("relevanceModel").asText(""));
         filter.put("status", "off".equals(filterMode) ? "disabled" : "running");
@@ -131,22 +137,64 @@ public final class RagSearchService {
         ArrayNode results = response.putArray("results");
         Map<String, Integer> perDocument = new HashMap<>();
         int estimatedTokens = 0;
+        double bestSufficiencyScore = 0;
         for (JsonNode raw : pool) {
             ObjectNode chunk = (ObjectNode) raw;
             if (!chunk.path("relevant").asBoolean()) continue;
             if (results.size() >= topK || estimatedTokens >= maxTokens) break;
             String documentId = chunk.path("documentId").asText();
-            if (perDocument.getOrDefault(documentId, 0) >= maxPerDocument) continue;
+            if (maxPerDocument > 0 && perDocument.getOrDefault(documentId, 0) >= maxPerDocument) continue;
             int chunkTokens = Math.max(1, chunk.path("text").asText().length() / 4);
             if (estimatedTokens + chunkTokens > maxTokens && !results.isEmpty()) continue;
-            chunk.put("estimatedTokens", chunkTokens);
+            double normalizedScore = chunk.path("heuristicScore").asDouble();
+            if (usesLlm && chunk.has("llmConfidence")) normalizedScore = Math.max(normalizedScore, chunk.path("llmConfidence").asDouble());
+            normalizedScore = Math.max(0, Math.min(1, normalizedScore));
+            chunk.put("estimatedTokens", chunkTokens).put("sufficiencyScore", normalizedScore);
+            bestSufficiencyScore = Math.max(bestSufficiencyScore, normalizedScore);
             results.add(chunk);
             perDocument.merge(documentId, 1, Integer::sum);
             estimatedTokens += chunkTokens;
         }
-        response.put("estimatedTokens", estimatedTokens);
+        boolean sufficient = !sufficiencyEnabled || !results.isEmpty() && bestSufficiencyScore >= sufficiencyThreshold;
+        response.putObject("sufficiency").put("enabled", sufficiencyEnabled).put("sufficient", sufficient)
+                .put("score", bestSufficiencyScore).put("threshold", sufficiencyThreshold).put("rule", "top1_normalized")
+                .put("reason", !sufficiencyEnabled ? "disabled" : results.isEmpty() ? "empty"
+                        : bestSufficiencyScore < sufficiencyThreshold ? "below_threshold" : "ok");
+        ArrayNode contextResults = response.putArray("contextResults");
+        Set<Long> contextIds = new HashSet<>();
+        int contextTokens = 0, skippedByBudget = 0;
+        if (sufficient) for (JsonNode result : results) {
+            contextResults.add(result);
+            contextIds.add(result.path("chunkId").asLong());
+            contextTokens += result.path("estimatedTokens").asInt();
+        }
+        if (sufficient) for (JsonNode result : results) {
+            if (neighborWindow == 0 && !parentContext) break;
+            for (JsonNode related : store.contextChunks(result.path("chunkId").asLong(), neighborWindow, parentContext)) {
+                long chunkId = related.path("chunkId").asLong();
+                if (contextIds.contains(chunkId)) continue;
+                int chunkTokens = Math.max(1, related.path("text").asText().length() / 4);
+                if (contextTokens + chunkTokens > maxTokens) { skippedByBudget++; continue; }
+                ObjectNode expanded = (ObjectNode) related;
+                expanded.put("expandedFromChunkId", result.path("chunkId").asLong())
+                        .put("expansion", parentContext ? "parent_section" : "neighbor")
+                        .put("estimatedTokens", chunkTokens);
+                contextResults.add(expanded);
+                contextIds.add(chunkId);
+                contextTokens += chunkTokens;
+            }
+        }
+        int expandedCount = Math.max(0, contextResults.size() - results.size());
+        response.put("estimatedTokens", estimatedTokens).put("contextEstimatedTokens", contextTokens)
+                .put("contextChunkCount", contextResults.size()).put("expandedChunkCount", expandedCount)
+                .put("expansionSkippedByBudget", skippedByBudget)
+                .put("neighborWindow", neighborWindow).put("parentContext", parentContext);
         store.log(null, "search", MAPPER.createObjectNode().put("kbId", kbId).put("searchType", type)
-                .put("results", results.size()).put("requests", requests).put("tokens", tokens)
+                .put("results", results.size()).put("contextChunks", contextResults.size()).put("expanded", expandedCount)
+                .put("neighborWindow", neighborWindow).put("parentContext", parentContext).put("maxTokens", maxTokens)
+                .put("sufficiencyEnabled", sufficiencyEnabled).put("sufficient", sufficient)
+                .put("sufficiencyScore", bestSufficiencyScore).put("sufficiencyThreshold", sufficiencyThreshold)
+                .put("requests", requests).put("tokens", tokens)
                 .put("filterMode", filterMode).put("rejected", rejectedCount));
         return response;
     }
@@ -320,12 +368,15 @@ public final class RagSearchService {
         ObjectNode result = search(request);
         StringBuilder text = new StringBuilder();
         ArrayNode sources = MAPPER.createArrayNode();
-        for (JsonNode item : result.path("results")) {
+        for (JsonNode item : result.path("contextResults")) {
             String source = item.path("documentName").asText() + " · версия " + item.path("version").asInt()
                     + " · чанк " + item.path("chunkId").asLong();
-            text.append("### Источник: ").append(source).append('\n')
+            text.append("### Источник: ").append(source)
+                    .append(item.has("expansion") ? " (дополнительный контекст: " + item.path("expansion").asText() + ")" : "").append('\n')
                     .append(item.path("text").asText()).append("\n\n");
-            ObjectNode savedSource = sources.addObject().put("documentId", item.path("documentId").asText())
+            ObjectNode savedSource = sources.addObject().put("kbId", item.path("kbId").asText())
+                    .put("kbName", item.path("kbName").asText())
+                    .put("documentId", item.path("documentId").asText())
                     .put("documentName", item.path("documentName").asText())
                     .put("version", item.path("version").asInt()).put("chunkId", item.path("chunkId").asLong())
                     .put("score", item.path("score").asDouble())

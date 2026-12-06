@@ -51,7 +51,7 @@ public final class RagPipeline {
             ObjectNode context = store.versionContext(runId);
             switch (stage) {
                 case "convert" -> convert(context, settings, stats);
-                case "clean" -> clean(context, stats);
+                case "clean" -> clean(context, settings, stats);
                 case "chunk" -> chunk(context, settings, stats);
                 case "scan" -> scan(context, stats);
                 case "embed" -> embed(context, settings, stats);
@@ -59,10 +59,12 @@ public final class RagPipeline {
                 default -> throw new IllegalArgumentException("Неизвестный этап: " + stage);
             }
             if (!"publish".equals(stage)) {
-                String next = STAGES.get(STAGES.indexOf(stage) + 1);
+                boolean lossReview = "clean".equals(stage) && stats.path("clean").path("requiresConfirmation").asBoolean();
+                String next = lossReview ? stage : STAGES.get(STAGES.indexOf(stage) + 1);
                 stats.put("lastDurationMs", (System.nanoTime() - started) / 1_000_000);
                 recordDuration(stats, stage, started);
                 store.updateStage(runId, next, "awaiting_confirmation", stats);
+                if (lossReview) store.log(runId, "clean_loss_confirmation_required", stats.path("clean"));
             } else {
                 recordDuration(stats, stage, started);
                 store.updateStage(runId, stage, "completed", stats);
@@ -131,7 +133,7 @@ public final class RagPipeline {
         result.put("preview", abbreviate(markdown, 2000));
     }
 
-    private void clean(ObjectNode context, ObjectNode stats) {
+    private void clean(ObjectNode context, JsonNode settings, ObjectNode stats) {
         String raw = context.path("rawMarkdown").asText();
         List<String> lines = raw.lines().map(String::stripTrailing).toList();
         Map<String, Integer> frequencies = new HashMap<>();
@@ -142,21 +144,39 @@ public final class RagPipeline {
             }
         }
         StringBuilder cleaned = new StringBuilder();
+        Map<String, Integer> removedFragments = new LinkedHashMap<>();
         boolean code = false;
-        int removed = 0;
+        int removed = 0, removedRepeatedCharacters = 0;
         for (String line : lines) {
             if (line.trim().startsWith("```")) code = !code;
             String value = line.trim();
             if (!code && frequencies.getOrDefault(value, 0) >= 4 && value.length() <= 100) {
                 removed++;
+                removedRepeatedCharacters += line.length() + 1;
+                removedFragments.merge(value, 1, Integer::sum);
                 continue;
             }
             cleaned.append(code ? line : line.replaceAll("[\\t\\x0B\\f\\r ]+", " ")).append('\n');
         }
         String resultText = normalize(cleaned.toString()).replaceAll("\\n{3,}", "\n\n");
         store.saveMarkdown(context.path("versionId").asText(), null, resultText);
-        stats.putObject("clean").put("charactersBefore", raw.length()).put("charactersAfter", resultText.length())
-                .put("removedRepeatedLines", removed).put("preview", abbreviate(resultText, 2000));
+        int removedCharacters = Math.max(0, raw.length() - resultText.length());
+        double removedRatio = raw.isEmpty() ? 0 : (double) removedCharacters / raw.length();
+        double threshold = Math.max(0, Math.min(1, settings.path("cleanLossThreshold").asDouble(0.25)));
+        boolean approved = settings.path("cleanLossApproved").asBoolean(false);
+        ArrayNode fragments = MAPPER.createArrayNode();
+        removedFragments.forEach((text, count) -> {
+            if (fragments.size() < 100) fragments.addObject().put("text", text).put("occurrences", count)
+                    .put("characters", (text.length() + 1) * count);
+        });
+        ObjectNode cleanStats = stats.putObject("clean").put("charactersBefore", raw.length()).put("charactersAfter", resultText.length())
+                .put("removedCharacters", removedCharacters).put("removedRepeatedCharacters", removedRepeatedCharacters)
+                .put("removedRatio", removedRatio).put("removedPercent", Math.round(removedRatio * 10_000) / 100.0)
+                .put("lossThreshold", threshold).put("lossThresholdPercent", Math.round(threshold * 10_000) / 100.0)
+                .put("removedRepeatedLines", removed).put("uniqueRemovedFragments", removedFragments.size())
+                .put("lossApproved", approved).put("requiresConfirmation", removedRatio > threshold && !approved)
+                .put("preview", abbreviate(resultText, 2000));
+        cleanStats.set("removedFragments", fragments);
     }
 
     private void chunk(ObjectNode context, JsonNode settings, ObjectNode stats) {
@@ -179,7 +199,11 @@ public final class RagPipeline {
         chunks.removeIf(chunk -> chunk.text().isBlank() || chunk.text().length() < Math.min(minSize, 2));
         store.replaceChunks(context.path("versionId").asText(), chunks);
         IntSummaryStatistics sizes = chunks.stream().mapToInt(chunk -> chunk.text().length()).summaryStatistics();
+        boolean pageFallback = structured && text.contains("<!-- rag-page:")
+                && text.lines().noneMatch(line -> line.matches("^#{1,6} .+"));
         stats.putObject("chunk").put("strategy", strategy).put("unit", unit).put("size", size)
+                .put("boundary", pageFallback ? "pdf_pages" : structured ? "markdown_headings" : "fixed_size")
+                .put("pageFallback", pageFallback)
                 .put("overlap", overlap).put("count", chunks.size()).put("minCharacters", sizes.getMin())
                 .put("averageCharacters", chunks.isEmpty() ? 0 : Math.round(sizes.getAverage()))
                 .put("maxCharacters", sizes.getMax()).put("preview", previewChunks(chunks));
@@ -211,16 +235,24 @@ public final class RagPipeline {
     private List<RagStore.Chunk> structureChunks(String text, int size, int overlap, int minSize, int maxSize,
                                                   String unit, JsonNode settings) {
         int maxHeading = Math.max(1, Math.min(6, settings.path("headingLevel").asInt(3)));
+        boolean hasMarkdownHeadings = text.lines().anyMatch(line -> line.matches("^#{1," + maxHeading + "} .+"));
+        // PDF conversion emits page markers even when the document has no headings.
+        // They are reliable structural boundaries and prevent multi-page mega-chunks.
+        boolean pageFallback = !hasMarkdownHeadings && text.contains("<!-- rag-page:");
         List<String> sections = new ArrayList<>();
         List<String> headings = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        String heading = "Введение";
+        String heading = pageFallback ? "Страница 1" : "Введение";
         boolean code = false;
         for (String line : text.split("\\n", -1)) {
             if (line.trim().startsWith("```")) code = !code;
-            if (!code && line.matches("^#{1," + maxHeading + "} .+") && current.length() > 0) {
+            boolean markdownBoundary = line.matches("^#{1," + maxHeading + "} .+");
+            boolean pageBoundary = pageFallback && line.trim().matches("<!-- rag-page: \\d+ -->");
+            if (!code && (markdownBoundary || pageBoundary) && current.length() > 0) {
                 sections.add(current.toString()); headings.add(heading);
-                current = new StringBuilder(); heading = line.replaceFirst("^#+\\s*", "").trim();
+                current = new StringBuilder();
+                heading = markdownBoundary ? line.replaceFirst("^#+\\s*", "").trim()
+                        : line.replaceAll(".*rag-page: (\\d+).*", "Страница $1");
             }
             current.append(line).append('\n');
         }
