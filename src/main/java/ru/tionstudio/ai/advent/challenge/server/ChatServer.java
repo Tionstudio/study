@@ -120,6 +120,7 @@ public class ChatServer {
                 new ru.tionstudio.ai.advent.challenge.rag.RagStore(Path.of("rag.db"));
         ru.tionstudio.ai.advent.challenge.rag.RagSearchService ragSearch =
                 new ru.tionstudio.ai.advent.challenge.rag.RagSearchService(ragStore);
+        ragSearch.configureModels(clientsById, modelConfigs);
         new RagController(ragStore,
                 new ru.tionstudio.ai.advent.challenge.rag.RagPipeline(ragStore), ragSearch).register(server);
         new AgentV2Controller(clientsById, modelConfigs, defaultClient,

@@ -42,7 +42,9 @@ public final class RagStore {
 
     private void init() {
         try (Connection c = connect(); Statement st = c.createStatement()) {
-            st.executeUpdate("CREATE TABLE IF NOT EXISTS rag_kb(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',active INTEGER NOT NULL DEFAULT 1,embedding_base_url TEXT NOT NULL,embedding_api_key TEXT NOT NULL DEFAULT '',embedding_model TEXT NOT NULL,dimension INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT(datetime('now'))) ");
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS rag_kb(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',active INTEGER NOT NULL DEFAULT 1,embedding_base_url TEXT NOT NULL,embedding_api_key TEXT NOT NULL DEFAULT '',embedding_model TEXT NOT NULL,dimension INTEGER NOT NULL DEFAULT 0,settings_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT(datetime('now'))) ");
+            try { st.executeUpdate("ALTER TABLE rag_kb ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"); }
+            catch (SQLException ignored) { /* Existing installations already have the column. */ }
             st.executeUpdate("CREATE TABLE IF NOT EXISTS rag_documents(id TEXT PRIMARY KEY,kb_id TEXT NOT NULL,name TEXT NOT NULL,source_type TEXT NOT NULL,sha256 TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,current_version_id TEXT,created_at TEXT NOT NULL DEFAULT(datetime('now')),updated_at TEXT NOT NULL DEFAULT(datetime('now')),FOREIGN KEY(kb_id) REFERENCES rag_kb(id) ON DELETE CASCADE)");
             st.executeUpdate("CREATE TABLE IF NOT EXISTS rag_versions(id TEXT PRIMARY KEY,document_id TEXT NOT NULL,number INTEGER NOT NULL,status TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,source BLOB NOT NULL,raw_markdown TEXT NOT NULL DEFAULT '',cleaned_markdown TEXT NOT NULL DEFAULT '',settings_json TEXT NOT NULL DEFAULT '{}',stats_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT(datetime('now')),published_at TEXT,UNIQUE(document_id,number),FOREIGN KEY(document_id) REFERENCES rag_documents(id) ON DELETE CASCADE)");
             st.executeUpdate("CREATE TABLE IF NOT EXISTS rag_chunks(id INTEGER PRIMARY KEY AUTOINCREMENT,version_id TEXT NOT NULL,position INTEGER NOT NULL,text TEXT NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}',quarantined INTEGER NOT NULL DEFAULT 0,quarantine_reason TEXT NOT NULL DEFAULT '',embedding BLOB,FOREIGN KEY(version_id) REFERENCES rag_versions(id) ON DELETE CASCADE)");
@@ -93,11 +95,24 @@ public final class RagStore {
         } catch (SQLException e) { throw sql(e); }
     }
 
+    public ObjectNode updateKnowledgeBaseSettings(String id, JsonNode settings) {
+        if (!settings.isObject()) throw new IllegalArgumentException("Настройки базы должны быть JSON-объектом");
+        knowledgeBase(id);
+        try (Connection c = connect(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE rag_kb SET settings_json=? WHERE id=?")) {
+            ps.setString(1, settings.toString()); ps.setString(2, id);
+            ps.executeUpdate();
+        } catch (SQLException e) { throw sql(e); }
+        log(null, "kb_relevance_settings_updated", MAPPER.createObjectNode().put("kbId", id).set("settings", settings));
+        return knowledgeBase(id);
+    }
+
     private static ObjectNode kb(ResultSet rs) throws SQLException {
         ObjectNode item=MAPPER.createObjectNode();
         item.put("id",rs.getString("id")).put("name",rs.getString("name")).put("description",rs.getString("description"))
                 .put("active",rs.getInt("active")!=0).put("embeddingBaseUrl",rs.getString("embedding_base_url"))
                 .put("embeddingModel",rs.getString("embedding_model")).put("dimension",rs.getInt("dimension"));
+        item.set("relevance", json(rs.getString("settings_json")));
         return item;
     }
 

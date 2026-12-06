@@ -36,6 +36,11 @@ final class RagScriptEvaluator {
             ObjectNode result = dialogs.addObject();
             result.put("dialogId", sid);
             result.put("name", script.path("dialogs").path(d).path("name").asText(store.dialogTitle(sid)));
+            result.put("knowledgeBaseId", settings.path("ragKbId").asText(""));
+            result.put("searchType", settings.path("ragSearchType").asText(""));
+            result.put("mainModel", settings.path("model").asText(""));
+            result.put("filterMode", settings.path("relevance").path("filterMode").asText("off"));
+            result.put("rewriteEnabled", settings.path("relevance").path("rewriteEnabled").asBoolean(false));
             result.put("ragEnabled", rag);
             ArrayNode turns = turns(sid);
             List<ObjectNode> retrievals = retrievals(sid);
@@ -71,7 +76,7 @@ final class RagScriptEvaluator {
         response.put("reply", markdown(evaluation));
         response.put("model", client.model());
         response.set("usage", totalUsage);
-        response.set("evaluation", evaluation);
+        // Do not return full answers, source texts and metadata: the UI renders only the Markdown report.
         store.logAction(dialogIds.get(0), "analysis", MAPPER.createObjectNode()
                 .put("model", client.model()).put("scope", "script")
                 .put("type", "rag_reference_v1").set("dialogIds", MAPPER.valueToTree(dialogIds)).toString());
@@ -273,12 +278,30 @@ final class RagScriptEvaluator {
             }
         }
         JsonNode dialogs = evaluation.path("dialogs");
-        if (dialogs.size() == 2) {
-            JsonNode first = dialogs.get(0), second = dialogs.get(1);
-            md.append("\n### Сравнение\n\n");
-            md.append("Разница количества верных ответов («").append(escape(second.path("name").asText())).append("» минус «")
-                    .append(escape(first.path("name").asText())).append("»): **")
-                    .append(second.path("correct").asInt() - first.path("correct").asInt()).append("**.\n");
+        if (dialogs.size() > 1) {
+            md.append("\n### Сравнение режимов\n\n");
+            md.append("Все проценты ниже рассчитаны от общего числа контрольных вопросов; непроверенные ответы не считаются верными.\n\n");
+            md.append("| Диалог | База | Поиск | Фильтр | Переформулировка | Точность ответов | Покрытие retrieval |\n");
+            md.append("|---|---|---|---|---|---:|---:|\n");
+            for (JsonNode d : dialogs) {
+                int total = Math.max(1, d.path("total").asInt());
+                md.append("| ").append(escape(d.path("name").asText())).append(" | ")
+                        .append(escape(d.path("knowledgeBaseId").asText())).append(" | ")
+                        .append(escape(d.path("searchType").asText())).append(" | ")
+                        .append(escape(d.path("filterMode").asText())).append(" | ")
+                        .append(d.path("rewriteEnabled").asBoolean() ? "да" : "нет").append(" | ")
+                        .append(Math.round(1000.0 * d.path("correct").asInt() / total) / 10.0).append("% | ");
+                if (d.path("ragEnabled").asBoolean())
+                    md.append(Math.round(1000.0 * d.path("chunkFound").asInt() / total) / 10.0).append("%");
+                else md.append("—");
+                md.append(" |\n");
+            }
+            if (dialogs.size() == 2) {
+                JsonNode first = dialogs.get(0), second = dialogs.get(1);
+                md.append("\nРазница количества верных ответов («").append(escape(second.path("name").asText())).append("» минус «")
+                        .append(escape(first.path("name").asText())).append("»): **")
+                        .append(second.path("correct").asInt() - first.path("correct").asInt()).append("**.\n");
+            }
         }
         md.append("\nЕсли нужный чанк не найден, ошибка относится к retrieval независимо от итогового ответа. Если чанк найден, но ответ неверен, ошибка относится к генерации. Для диалога без RAG отсутствие retrieval не считается ошибкой поиска.\n");
         return md.toString();

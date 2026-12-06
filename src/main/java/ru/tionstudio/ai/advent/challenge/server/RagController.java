@@ -43,6 +43,8 @@ public final class RagController {
                 if (method.equals("GET")) response = store.knowledgeBases();
                 else if (method.equals("POST")) response = store.createKnowledgeBase(body);
                 else throw new HttpError(405, "Используйте GET или POST");
+            } else if (path.matches("knowledge-bases/[^/]+/relevance") && method.equals("PUT")) {
+                response = store.updateKnowledgeBaseSettings(path.split("/")[1], body);
             } else if (path.equals("documents") && method.equals("GET")) {
                 response = store.documents(param(exchange, "kbId"));
             } else if (path.matches("documents/[^/]+/chunks") && method.equals("GET")) {

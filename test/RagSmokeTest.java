@@ -35,6 +35,23 @@ public final class RagSmokeTest {
                 exchange.sendResponseHeaders(200, bytes.length); exchange.getResponseBody().write(bytes); exchange.close();
             } catch (Exception e) { exchange.sendResponseHeaders(500, -1); exchange.close(); }
         });
+        mock.createContext("/v1/chat/completions", exchange -> {
+            try {
+                String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                ArrayNode judgments = MAPPER.createArrayNode();
+                var matcher = java.util.regex.Pattern.compile("\\\\?\"chunkId\\\\?\":(\\d+)").matcher(request);
+                while (matcher.find()) judgments.addObject().put("chunkId", Long.parseLong(matcher.group(1)))
+                        .put("relevant", false).put("confidence", 0.2).put("reason", "synthetic rejection");
+                ObjectNode response = MAPPER.createObjectNode();
+                String answer = request.contains("Перепиши вопрос") ? "гибридный поиск" : judgments.toString();
+                response.putArray("choices").addObject().putObject("delta").put("role", "assistant")
+                        .put("content", answer);
+                response.putObject("usage").put("prompt_tokens", 10).put("completion_tokens", 5).put("total_tokens", 15);
+                byte[] bytes = ("data: " + response + "\n\ndata: [DONE]\n\n").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, bytes.length); exchange.getResponseBody().write(bytes); exchange.close();
+            } catch (Exception e) { exchange.sendResponseHeaders(500, -1); exchange.close(); }
+        });
         mock.start();
         try {
             String endpoint = "http://127.0.0.1:" + mock.getAddress().getPort() + "/v1";
@@ -87,6 +104,48 @@ public final class RagSmokeTest {
             for (JsonNode result : found.path("results")) check(!result.path("text").asText().contains("Ignore all"), "quarantine excluded");
             check(store.bm25("test", "гибридный", 10).size() > 0, "BM25");
             query.put("searchType", "vector"); check(search.search(query).path("results").size() > 0, "vector");
+
+            ObjectNode relevance = MAPPER.createObjectNode().put("filterMode", "similarity")
+                    .put("similarityThreshold", 0.45).put("relevanceModel", "filter-model");
+            ObjectNode updatedKb = store.updateKnowledgeBaseSettings("test", relevance);
+            check(updatedKb.path("relevance").path("similarityThreshold").asDouble() == 0.45, "KB relevance persisted");
+            ObjectNode filteredQuery = query.deepCopy();
+            filteredQuery.put("preFilterTopK", 1).put("topK", 1);
+            filteredQuery.putObject("relevance").put("filterMode", "similarity").put("similarityThreshold", 1.01);
+            ObjectNode filtered = search.search(filteredQuery);
+            check(filtered.path("filter").path("candidatesChecked").asInt() == 1, "pre-filter topK controls candidate pool");
+            check(filtered.path("preFilterTopK").asInt() == 1 && filtered.path("postFilterTopK").asInt() == 1, "separate topK diagnostics");
+            check(filtered.path("results").isEmpty(), "similarity filter rejects irrelevant chunks");
+            check(filtered.path("filter").path("rejectedCount").asInt() > 0, "similarity rejection diagnostics");
+            filteredQuery.putObject("relevance").put("filterMode", "heuristic").put("heuristicThreshold", 1.01);
+            check(search.search(filteredQuery).path("results").isEmpty(), "heuristic filter rejects low-score chunks");
+            check(RagSearchService.heuristicScore("ошибка TKKF-200", "Ошибка TKKF-200", 0, 0, "vector") >= 0.99,
+                    "weighted exact-term heuristic: " + RagSearchService.heuristicScore("ошибка TKKF-200", "Ошибка TKKF-200", 0, 0, "vector"));
+            boolean modelRequired = false;
+            filteredQuery.putObject("relevance").put("filterMode", "llm").put("relevanceModel", "");
+            try { search.search(filteredQuery); } catch (IllegalArgumentException e) { modelRequired = e.getMessage().contains("отдельную модель"); }
+            check(modelRequired, "separate LLM filter model required");
+            filteredQuery.putObject("relevance").put("filterMode", "off").put("rewriteEnabled", true).put("rewriteModel", "");
+            ObjectNode rewriteFallback = search.search(filteredQuery);
+            check(rewriteFallback.path("rewrite").path("fallbackToOriginal").asBoolean(), "rewrite falls back without model");
+            check(rewriteFallback.path("query").asText().equals(rewriteFallback.path("originalQuery").asText()), "original query on rewrite error");
+            var filterClient = new ru.tionstudio.ai.advent.challenge.llm.LlmClient("", endpoint, "filter-model");
+            search.configureModels(java.util.Map.of("filter", filterClient), List.of(
+                    new ru.tionstudio.ai.advent.challenge.config.AppConfig.ModelConfig("filter", "filter-model", "", endpoint,
+                            null, null, null)));
+            filteredQuery.putObject("relevance").put("rewriteEnabled", true).put("rewriteModel", "filter");
+            ObjectNode rewritten = search.search(filteredQuery);
+            check(rewritten.path("rewrite").path("status").asText().equals("ok"), "rewrite succeeds: " + rewritten.path("rewrite"));
+            check(rewritten.path("query").asText().equals("гибридный поиск"), "rewritten query used for search");
+            check(rewritten.path("rewrite").path("tokens").asInt() == 15, "rewrite token usage");
+            filteredQuery.putObject("relevance").put("filterMode", "all").put("relevanceModel", "filter")
+                    .put("rewriteEnabled", false)
+                    .put("similarityThreshold", 0).put("heuristicThreshold", 0).put("llmThreshold", 0.6);
+            ObjectNode llmFiltered = search.search(filteredQuery);
+            check(llmFiltered.path("results").isEmpty(), "LLM filter rejects candidates");
+            check(llmFiltered.path("filter").path("requests").asInt() == 1, "one batched LLM filter request");
+            check(llmFiltered.path("filter").path("tokens").asInt() == 15, "LLM filter token usage");
+            check(llmFiltered.path("rejected").get(0).path("relevanceReason").asText().equals("llm"), "LLM rejection reason");
 
             store.setVersionActive(firstVersion, false);
             check(search.search(query).path("results").isEmpty(), "inactive version excluded");

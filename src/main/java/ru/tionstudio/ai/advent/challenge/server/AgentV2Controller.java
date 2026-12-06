@@ -1036,9 +1036,30 @@ public class AgentV2Controller {
 
     private void handleAnalyze(HttpExchange exchange) throws IOException {
         String sid = null;
+        boolean resultSaved = false;
         try {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                sid = queryParam(exchange, "dialogId");
+                String requestId = queryParam(exchange, "requestId");
+                if (sid.isBlank() || !requestId.matches("[a-zA-Z0-9-]{8,100}")) {
+                    sendJson(exchange, 400, errorJson("Valid dialogId and requestId are required."));
+                    return;
+                }
+                List<MemoryStore.StoredEntry> entries = store.loadEntries(sid, "analysis_result");
+                for (int i = entries.size() - 1; i >= 0; i--) {
+                    ObjectNode result = (ObjectNode) MAPPER.readTree(entries.get(i).payload());
+                    if (requestId.equals(result.path("requestId").asText())) {
+                        sendJson(exchange, 200, result.toString());
+                        return;
+                    }
+                }
+                sendJson(exchange, 404, errorJson("Analysis result is not ready yet."));
+                return;
+            }
             if (!requireMethod(exchange, "POST")) return;
             JsonNode body = readJson(exchange);
+            String requestId = body.path("requestId").asText("").trim();
+            if (!requestId.matches("[a-zA-Z0-9-]{8,100}")) requestId = UUID.randomUUID().toString();
             String scope = body.path("scope").asText("dialog");
             List<String> dialogIds = new ArrayList<>();
             if ("script".equals(scope)) {
@@ -1068,8 +1089,15 @@ public class AgentV2Controller {
             }
             if ("script".equals(scope) && "rag_reference_v1".equals(
                     body.path("script").path("evaluation").path("type").asText())) {
-                sendJson(exchange, 200, new RagScriptEvaluator(store)
-                        .evaluate(dialogIds, body.path("script"), client).toString());
+                ObjectNode response = new RagScriptEvaluator(store)
+                        .evaluate(dialogIds, body.path("script"), client);
+                response.put("requestId", requestId);
+                response.put("scope", scope);
+                for (String dialogId : dialogIds) {
+                    store.appendEntry(dialogId, "analysis_result", response.toString());
+                }
+                resultSaved = true;
+                sendJson(exchange, 200, response.toString());
                 return;
             }
             String prompt = analysisPrompt(dialogIds, scope, body.path("script"));
@@ -1098,12 +1126,24 @@ public class AgentV2Controller {
             response.put("reply", freshnessReport + result.reply());
             response.put("model", client.model());
             response.set("usage", usage);
+            response.put("requestId", requestId);
+            response.put("scope", scope);
+            for (String dialogId : dialogIds) {
+                store.appendEntry(dialogId, "analysis_result", response.toString());
+            }
+            resultSaved = true;
             sendJson(exchange, 200, response.toString());
         } catch (Exception e) {
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (resultSaved && e instanceof IOException) {
+                LOG.log(Level.INFO, "Analysis result was saved, but the client disconnected: " + message);
+                store.logAction(sid, "analysis_delivery_error",
+                        MAPPER.createObjectNode().put("error", message).toString());
+                return;
+            }
             LOG.log(Level.WARNING, "Agent v2 analysis failed", e);
-            store.logAction(sid, "analysis_error", MAPPER.createObjectNode()
-                    .put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()).toString());
-            sendQuietly(exchange, 500, errorJson("Analysis failed: " + e.getMessage()));
+            store.logAction(sid, "analysis_error", MAPPER.createObjectNode().put("error", message).toString());
+            sendQuietly(exchange, 500, errorJson("Analysis failed: " + message));
         }
     }
 
