@@ -1066,6 +1066,12 @@ public class AgentV2Controller {
                 sendJson(exchange, 400, errorJson("Unknown analysis model."));
                 return;
             }
+            if ("script".equals(scope) && "rag_reference_v1".equals(
+                    body.path("script").path("evaluation").path("type").asText())) {
+                sendJson(exchange, 200, new RagScriptEvaluator(store)
+                        .evaluate(dialogIds, body.path("script"), client).toString());
+                return;
+            }
             String prompt = analysisPrompt(dialogIds, scope, body.path("script"));
             String freshnessReport = "script".equals(scope)
                     ? factFreshnessReport(dialogIds, body.path("script")) : "";

@@ -89,10 +89,14 @@ public final class RagSearchService {
                     + " · чанк " + item.path("chunkId").asLong();
             text.append("### Источник: ").append(source).append('\n')
                     .append(item.path("text").asText()).append("\n\n");
-            sources.addObject().put("documentId", item.path("documentId").asText())
+            ObjectNode savedSource = sources.addObject().put("documentId", item.path("documentId").asText())
                     .put("documentName", item.path("documentName").asText())
                     .put("version", item.path("version").asInt()).put("chunkId", item.path("chunkId").asLong())
-                    .put("score", item.path("score").asDouble());
+                    .put("score", item.path("score").asDouble())
+                    .put("vectorScore", item.path("vectorScore").asDouble())
+                    .put("bm25Score", item.path("bm25Score").asDouble())
+                    .put("text", item.path("text").asText());
+            savedSource.set("metadata", item.path("metadata"));
         }
         ObjectNode context = MAPPER.createObjectNode();
         context.put("text", text.toString().trim());
