@@ -16,6 +16,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
@@ -53,11 +55,21 @@ public class LlmClient {
                               Integer maxTokens,
                               List<String> stopSequences,
                               String reasoningEffort,
-                              Double temperature) {
+                              Double temperature,
+                              Double topP,
+                              Double repeatPenalty,
+                              boolean loopDetection,
+                              int loopRepeatThreshold) {
 
         public static ChatOptions defaults() {
-            return new ChatOptions("none", "", null, List.of(), null, null);
+            return new ChatOptions("none", "", null, List.of(), null, null,
+                    null, null, false, 5);
         }
+    }
+
+    /** Repetition guard stopped generation before more tokens were consumed. */
+    public static final class LoopDetectedException extends IOException {
+        public LoopDetectedException(String message) { super(message); }
     }
 
     /**
@@ -130,34 +142,77 @@ public class LlmClient {
                                  Consumer<String> tokenConsumer, Consumer<String> reasoningConsumer,
                                  Consumer<AutoCloseable> connectionTracker)
             throws IOException, InterruptedException {
-        ObjectNode payload = MAPPER.createObjectNode();
-        payload.put("model", model);
-        payload.put("stream", true);
-        // Ask the provider to append a usage chunk at the end of the stream
-        payload.putObject("stream_options").put("include_usage", true);
+        return chatStream(messagesToSend, options, tokenConsumer, reasoningConsumer,
+                connectionTracker, () -> false);
+    }
 
-        ArrayNode messages = payload.putArray("messages");
+    /** Streaming call with cooperative cancellation covering retries and fallback. */
+    public ChatResult chatStream(List<Message> messagesToSend, ChatOptions options,
+                                 Consumer<String> tokenConsumer, Consumer<String> reasoningConsumer,
+                                 Consumer<AutoCloseable> connectionTracker,
+                                 BooleanSupplier cancellationRequested)
+            throws IOException, InterruptedException {
+        final int maxAttempts = 3;
+        final long[] backoffMs = {1000, 3000};
+        boolean[] contentReceived = {false};
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            checkCancelled(cancellationRequested);
+            try {
+                ChatResult result;
+                try {
+                    result = chatStreamAttempt(messagesToSend, options,
+                            token -> {
+                                contentReceived[0] = true;
+                                tokenConsumer.accept(token);
+                            }, reasoningConsumer, connectionTracker, cancellationRequested);
+                } finally {
+                    if (connectionTracker != null) connectionTracker.accept(null);
+                }
+                if (!result.reply().isBlank()) return result;
+                checkCancelled(cancellationRequested);
+                LOG.warning("Empty streaming reply: " + emptyReplyClassification(result)
+                        + "; trying one non-streaming diagnostic request");
+                try {
+                    ChatResult fallback = chatNonStreaming(messagesToSend, options,
+                            connectionTracker, cancellationRequested);
+                    if (!fallback.reply().isBlank() || !fallback.reasoning().isBlank()
+                            || fallback.finishReason() != null) return fallback;
+                    return result;
+                } catch (IOException fallbackError) {
+                    checkCancelled(cancellationRequested);
+                    LOG.warning("Non-streaming fallback failed: " + safeMessage(fallbackError));
+                    return result;
+                }
+            } catch (LoopDetectedException e) {
+                throw e; // deterministic guard: never retry the same looping request automatically
+            } catch (IOException e) {
+                // User cancellation is final: no transport retry, no fallback.
+                checkCancelled(cancellationRequested);
+                if (contentReceived[0] || attempt >= maxAttempts || e instanceof HttpStatusException) throw e;
+                long jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(250);
+                long delay = backoffMs[attempt - 1] + jitter;
+                LOG.warning("LLM transport failure before content (attempt " + attempt + "/" + maxAttempts
+                        + "): " + safeMessage(e) + "; retrying in " + delay + " ms");
+                Thread.sleep(delay);
+                checkCancelled(cancellationRequested);
+            }
+        }
+        throw new IOException("LLM request failed unexpectedly");
+    }
+
+    private static void checkCancelled(BooleanSupplier cancellationRequested) throws IOException {
+        if (cancellationRequested != null && cancellationRequested.getAsBoolean()) {
+            throw new IOException("LLM request cancelled by user");
+        }
+    }
+
+    private ChatResult chatStreamAttempt(List<Message> messagesToSend, ChatOptions options,
+                                         Consumer<String> tokenConsumer, Consumer<String> reasoningConsumer,
+                                         Consumer<AutoCloseable> connectionTracker,
+                                         BooleanSupplier cancellationRequested)
+            throws IOException, InterruptedException {
+        ObjectNode payload = buildPayload(messagesToSend, options, true);
         String systemPrompt = buildSystemPrompt(options);
-        if (systemPrompt != null) {
-            messages.addObject().put("role", "system").put("content", systemPrompt);
-        }
-        for (Message m : messagesToSend) {
-            messages.addObject().put("role", m.role()).put("content", m.content());
-        }
-
-        if (options.maxTokens() != null && options.maxTokens() > 0) {
-            payload.put("max_tokens", options.maxTokens());
-        }
-        if (options.stopSequences() != null && !options.stopSequences().isEmpty()) {
-            ArrayNode stop = payload.putArray("stop");
-            options.stopSequences().forEach(stop::add);
-        }
-        if (options.reasoningEffort() != null && !options.reasoningEffort().isBlank()) {
-            payload.put("reasoning_effort", options.reasoningEffort());
-        }
-        if (options.temperature() != null) {
-            payload.put("temperature", options.temperature());
-        }
 
         String lastMessage = messagesToSend.isEmpty()
                 ? ""
@@ -187,6 +242,17 @@ public class LlmClient {
                 .build();
 
         long startNanos = System.nanoTime();
+        Thread requestThread = Thread.currentThread();
+        AtomicReference<AutoCloseable> activeTransport = new AtomicReference<>();
+        if (connectionTracker != null) {
+            // Before HTTP headers, interruption wakes a thread blocked in send().
+            // Afterwards, closing the body wakes a thread blocked in SSE readLine().
+            connectionTracker.accept(() -> {
+                AutoCloseable transport = activeTransport.get();
+                if (transport != null) transport.close();
+                else requestThread.interrupt();
+            });
+        }
         HttpResponse<InputStream> response = null;
         String errorBody = null;
         // Retry transient failures: providers under parallel load (batch mode)
@@ -194,6 +260,7 @@ public class LlmClient {
         final int maxAttempts = 4;
         final long[] backoffMs = { 2000, 5000, 10000 };
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            checkCancelled(cancellationRequested);
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             int status = response.statusCode();
             if (status / 100 == 2) {
@@ -214,20 +281,26 @@ public class LlmClient {
             } else {
                 LOG.warning("LLM API error: HTTP " + status + " (attempt " + attempt + "/"
                         + maxAttempts + "), giving up: " + abbreviate(errorBody, 300));
-                throw new IOException("LLM API returned HTTP " + status + ": "
+                throw new HttpStatusException(status, "LLM API returned HTTP " + status + ": "
                         + abbreviate(errorBody, 300));
             }
         }
 
+        long timeToHeadersMs = (System.nanoTime() - startNanos) / 1_000_000;
         StringBuilder reply = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         Integer promptTokens = null, completionTokens = null, totalTokens = null, reasoningTokens = null;
         String finishReason = null;
         int chunks = 0;
+        int dataEvents = 0;
+        String firstDataEvent = "";
+        String lastDataEvent = "";
+        RepetitionDetector contentLoop = options.loopDetection()
+                ? new RepetitionDetector(options.loopRepeatThreshold()) : null;
+        RepetitionDetector reasoningLoop = options.loopDetection()
+                ? new RepetitionDetector(options.loopRepeatThreshold()) : null;
 
-        if (connectionTracker != null) {
-            connectionTracker.accept(response.body());
-        }
+        activeTransport.set(response.body());
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
             String line;
@@ -239,6 +312,9 @@ public class LlmClient {
                 if (data.isEmpty() || data.equals("[DONE]")) {
                     continue;
                 }
+                dataEvents++;
+                if (firstDataEvent.isEmpty()) firstDataEvent = abbreviate(data, 500);
+                lastDataEvent = abbreviate(data, 500);
                 JsonNode chunk = MAPPER.readTree(data);
 
                 JsonNode choice = chunk.path("choices").path(0);
@@ -248,6 +324,7 @@ public class LlmClient {
                     String token = content.asText();
                     reply.append(token);
                     chunks++;
+                    checkRepetition(contentLoop, token, "ответе", response.body());
                     tokenConsumer.accept(token);
                 }
                 // Reasoning models report hidden "thinking" separately from content
@@ -259,6 +336,7 @@ public class LlmClient {
                 if (thinking.isTextual()) {
                     String token = thinking.asText();
                     reasoning.append(token);
+                    checkRepetition(reasoningLoop, token, "рассуждениях", response.body());
                     reasoningConsumer.accept(token);
                 }
                 JsonNode finish = choice.path("finish_reason");
@@ -281,11 +359,15 @@ public class LlmClient {
             }
         }
 
+        // Also inspect the final unterminated line/sentence.
+        checkCompletedRepetition(contentLoop, "ответе", response.body());
+        checkCompletedRepetition(reasoningLoop, "рассуждениях", response.body());
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
         ChatResult result = new ChatResult(
                 reply.toString(), promptTokens, completionTokens, totalTokens,
                 finishReason, reasoningTokens, reasoning.toString());
-        LOG.info("LLM response: HTTP 200 in " + elapsedMs + " ms, " + chunks + " stream chunks"
+        LOG.info("LLM response: HTTP 200 in " + elapsedMs + " ms, headers=" + timeToHeadersMs + " ms, "
+                + dataEvents + " SSE data events, " + chunks + " content chunks"
                 + ", reply=" + result.reply().length() + " chars"
                 + (result.reasoning().isEmpty() ? "" : ", reasoning=" + result.reasoning().length() + " chars")
                 + ", finish_reason=" + result.finishReason()
@@ -293,11 +375,142 @@ public class LlmClient {
                 + result.promptTokens() + "/" + result.completionTokens() + "/" + result.totalTokens()
                 + (result.reasoningTokens() != null ? ", reasoning=" + result.reasoningTokens() : ""));
         LOG.info("LLM reply text:\n" + result.reply());
-        if (result.reply().isEmpty() && "length".equals(result.finishReason())) {
-            LOG.warning("Empty reply: the model exhausted max_tokens while still reasoning "
-                    + "(reasoning tokens consume the same budget). Increase max_tokens or use natural stop.");
+        if (result.reply().isBlank()) {
+            LOG.warning("Empty streaming reply diagnostics: " + emptyReplyClassification(result)
+                    + ", firstData=" + firstDataEvent + ", lastData=" + lastDataEvent);
         }
         return result;
+    }
+
+    private ChatResult chatNonStreaming(List<Message> messagesToSend, ChatOptions options,
+                                        Consumer<AutoCloseable> connectionTracker,
+                                        BooleanSupplier cancellationRequested)
+            throws IOException, InterruptedException {
+        checkCancelled(cancellationRequested);
+        long started = System.nanoTime();
+        ObjectNode payload = buildPayload(messagesToSend, options, false);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
+                .version(HttpClient.Version.HTTP_1_1)
+                .timeout(Duration.ofSeconds(120))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
+                .build();
+        Thread requestThread = Thread.currentThread();
+        if (connectionTracker != null) connectionTracker.accept(requestThread::interrupt);
+        HttpResponse<String> response;
+        try {
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } finally {
+            if (connectionTracker != null) connectionTracker.accept(null);
+        }
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new HttpStatusException(response.statusCode(), "LLM non-streaming API returned HTTP "
+                    + response.statusCode() + ": " + abbreviate(response.body(), 300));
+        }
+        JsonNode root = MAPPER.readTree(response.body());
+        JsonNode choice = root.path("choices").path(0);
+        JsonNode message = choice.path("message");
+        String reply = message.path("content").isTextual() ? message.path("content").asText() : "";
+        JsonNode thinking = message.path("reasoning");
+        if (!thinking.isTextual()) thinking = message.path("reasoning_content");
+        JsonNode usage = root.path("usage");
+        ChatResult result = new ChatResult(reply,
+                intOrNull(usage.path("prompt_tokens"), null),
+                intOrNull(usage.path("completion_tokens"), null),
+                intOrNull(usage.path("total_tokens"), null),
+                choice.path("finish_reason").isTextual() ? choice.path("finish_reason").asText() : null,
+                intOrNull(usage.path("completion_tokens_details").path("reasoning_tokens"), null),
+                thinking.isTextual() ? thinking.asText() : "");
+        LOG.info("LLM non-streaming diagnostic response in "
+                + (System.nanoTime() - started) / 1_000_000 + " ms: reply=" + reply.length()
+                + " chars, reasoning=" + result.reasoning().length() + " chars, finish_reason="
+                + result.finishReason() + ", tokens(prompt/completion/total)=" + result.promptTokens()
+                + "/" + result.completionTokens() + "/" + result.totalTokens());
+        return result;
+    }
+
+    private ObjectNode buildPayload(List<Message> messagesToSend, ChatOptions options, boolean stream) {
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("model", model);
+        payload.put("stream", stream);
+        if (stream) payload.putObject("stream_options").put("include_usage", true);
+        ArrayNode messages = payload.putArray("messages");
+        String systemPrompt = buildSystemPrompt(options);
+        if (systemPrompt != null) {
+            messages.addObject().put("role", "system").put("content", systemPrompt);
+        }
+        for (Message m : messagesToSend) {
+            messages.addObject().put("role", m.role()).put("content", m.content());
+        }
+        if (options.maxTokens() != null && options.maxTokens() > 0) {
+            payload.put("max_tokens", options.maxTokens());
+        }
+        if (options.stopSequences() != null && !options.stopSequences().isEmpty()) {
+            ArrayNode stop = payload.putArray("stop");
+            options.stopSequences().forEach(stop::add);
+        }
+        if (options.reasoningEffort() != null && !options.reasoningEffort().isBlank()) {
+            payload.put("reasoning_effort", options.reasoningEffort());
+        }
+        if (options.temperature() != null) payload.put("temperature", options.temperature());
+        if (options.topP() != null) payload.put("top_p", options.topP());
+        if (options.repeatPenalty() != null) payload.put("repeat_penalty", options.repeatPenalty());
+        return payload;
+    }
+
+    private static void checkRepetition(RepetitionDetector detector, String fragment,
+                                        String channel, InputStream transport) throws IOException {
+        if (detector == null) return;
+        RepetitionDetector.Detection detection = detector.accept(fragment);
+        if (detection == null) return;
+        String message = "Обнаружено зацикливание в " + channel + ": фрагмент повторён "
+                + detection.repetitions() + " раз: " + detection.unit();
+        LOG.warning(message + "; closing SSE stream");
+        try { transport.close(); } catch (Exception ignored) { }
+        throw new LoopDetectedException(message);
+    }
+
+    private static void checkCompletedRepetition(RepetitionDetector detector,
+                                                 String channel, InputStream transport) throws IOException {
+        if (detector == null) return;
+        RepetitionDetector.Detection detection = detector.finish();
+        if (detection == null) return;
+        String message = "Обнаружено зацикливание в " + channel + ": фрагмент повторён "
+                + detection.repetitions() + " раз: " + detection.unit();
+        LOG.warning(message + "; generation complete");
+        try { transport.close(); } catch (Exception ignored) { }
+        throw new LoopDetectedException(message);
+    }
+
+    private static String emptyReplyClassification(ChatResult result) {
+        String classification;
+        if ("length".equals(result.finishReason())) {
+            classification = result.reasoning().isBlank()
+                    ? "generation reached the output limit before content"
+                    : "reasoning exhausted the output limit before content";
+        } else if (!result.reasoning().isBlank()) {
+            classification = "reasoning was returned without final content";
+        } else if (result.finishReason() == null) {
+            classification = "stream ended without content or finish_reason";
+        } else {
+            classification = "empty content with finish_reason=" + result.finishReason();
+        }
+        return classification + ", tokens(prompt/completion/total)="
+                + result.promptTokens() + "/" + result.completionTokens() + "/" + result.totalTokens()
+                + ", reasoningChars=" + result.reasoning().length();
+    }
+
+    private static String safeMessage(Exception e) {
+        return e.getMessage() == null || e.getMessage().isBlank()
+                ? e.getClass().getSimpleName() : e.getMessage();
+    }
+
+    private static final class HttpStatusException extends IOException {
+        private HttpStatusException(int status, String message) {
+            super(message);
+        }
     }
 
     /**

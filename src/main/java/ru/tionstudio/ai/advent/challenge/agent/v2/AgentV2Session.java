@@ -104,14 +104,14 @@ public class AgentV2Session {
     private String ragKbId = "";
     private String ragMode = "off";
     private String ragSearchType = "hybrid";
-    private int ragTopK = 5;
-    private int ragPreFilterTopK = 15;
-    private double ragMinScore = 0;
-    private int ragMaxTokens = 3000;
+    private int ragTopK = AgentV2Defaults.RAG_TOP_K;
+    private int ragPreFilterTopK = AgentV2Defaults.RAG_PRE_FILTER_TOP_K;
+    private double ragMinScore = AgentV2Defaults.RAG_MIN_SCORE;
+    private int ragMaxTokens = AgentV2Defaults.RAG_MAX_TOKENS;
     private int ragMaxPerDocument = 0;
     private int ragNeighborWindow = 0;
-    private boolean ragParentContext = false;
-    private boolean ragSufficiencyEnabled = false;
+    private boolean ragParentContext = AgentV2Defaults.RAG_PARENT_CONTEXT;
+    private boolean ragSufficiencyEnabled = AgentV2Defaults.RAG_SUFFICIENCY_ENABLED;
     private double ragSufficiencyThreshold = 0.6;
     private ObjectNode ragRelevance = MAPPER.createObjectNode();
     private String automaticRagBlock = "";
@@ -136,16 +136,19 @@ public class AgentV2Session {
     private int scheduledHistoryStart;
     private String scheduledReasoningEffort;
     private ObjectNode scheduledPreviousTaskState;
+    /** Persisted LM Studio generation policy; null keeps provider defaults (cloud models). */
+    private volatile JsonNode generationConfig;
+    private final ToolCallLoopGuard toolCallLoopGuard = new ToolCallLoopGuard();
     /** Shared registry: permission request id → decision future. */
     private final Map<String, CompletableFuture<Boolean>> permissionRegistry;
     /** Parallel tool execution (virtual threads are cheap to block). */
     private final ExecutorService toolExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     private final List<Entry> history = new ArrayList<>();
-    private String compression = "summary";
-    private int contextMessages = 20;
+    private String compression = AgentV2Defaults.COMPRESSION;
+    private int contextMessages = AgentV2Defaults.CONTEXT_MESSAGES;
     private int maxToolCalls = 5;
-    private boolean planning = true;
+    private boolean planning = false;
     /**
      * When false, the session behaves as a plain chat: no tools in the
      * system prompt and no tool-call parsing — every reply is a final answer.
@@ -156,7 +159,7 @@ public class AgentV2Session {
     /** "summary" mode: the summary is regenerated every M new messages. */
     private int summaryEvery = 10;
     /** "sliding" mode: hard window — only the last N history entries are kept. */
-    private int slidingMessages = 30;
+    private int slidingMessages = AgentV2Defaults.SLIDING_MESSAGES;
     /** Legacy "sticky" compression: last N user/assistant messages stay verbatim. */
     private int stickyKeep = 20;
     /** Independent sticky-facts switch; enabled by default for every compression mode. */
@@ -248,14 +251,14 @@ public class AgentV2Session {
         ragKbId = settings.path("ragKbId").asText("").trim();
         ragMode = settings.path("ragMode").asText("off");
         ragSearchType = settings.path("ragSearchType").asText("hybrid");
-        ragTopK = Math.max(1, Math.min(20, settings.path("ragTopK").asInt(5)));
-        ragPreFilterTopK = Math.max(ragTopK, Math.min(100, settings.path("ragPreFilterTopK").asInt(Math.max(ragTopK * 3, 10))));
-        ragMinScore = settings.path("ragMinScore").asDouble(0);
-        ragMaxTokens = Math.max(100, Math.min(20_000, settings.path("ragMaxTokens").asInt(3000)));
+        ragTopK = Math.max(1, Math.min(20, settings.path("ragTopK").asInt(AgentV2Defaults.RAG_TOP_K)));
+        ragPreFilterTopK = Math.max(ragTopK, Math.min(100, settings.path("ragPreFilterTopK").asInt(AgentV2Defaults.RAG_PRE_FILTER_TOP_K)));
+        ragMinScore = settings.path("ragMinScore").asDouble(AgentV2Defaults.RAG_MIN_SCORE);
+        ragMaxTokens = Math.max(100, Math.min(20_000, settings.path("ragMaxTokens").asInt(AgentV2Defaults.RAG_MAX_TOKENS)));
         ragMaxPerDocument = Math.max(0, Math.min(50, settings.path("ragMaxPerDocument").asInt(0)));
         ragNeighborWindow = Math.max(0, Math.min(3, settings.path("ragNeighborWindow").asInt(0)));
-        ragParentContext = settings.path("ragParentContext").asBoolean(false);
-        ragSufficiencyEnabled = settings.path("ragSufficiencyEnabled").asBoolean(false);
+        ragParentContext = settings.path("ragParentContext").asBoolean(AgentV2Defaults.RAG_PARENT_CONTEXT);
+        ragSufficiencyEnabled = settings.path("ragSufficiencyEnabled").asBoolean(AgentV2Defaults.RAG_SUFFICIENCY_ENABLED);
         ragSufficiencyThreshold = Math.max(0, Math.min(1, settings.path("ragSufficiencyThreshold").asDouble(0.6)));
         ragRelevance = MAPPER.createObjectNode();
         if (settings.path("relevance").isObject()) ragRelevance.setAll((ObjectNode) settings.path("relevance"));
@@ -272,6 +275,10 @@ public class AgentV2Session {
 
     public String model() {
         return client.model();
+    }
+
+    public void setGenerationConfig(JsonNode config) {
+        generationConfig = config == null || !config.isObject() ? null : config.deepCopy();
     }
 
     private String systemPrompt() {
@@ -361,7 +368,8 @@ public class AgentV2Session {
         if (contextWindow <= 0 || promptTokens == null) {
             return;
         }
-        int pct = (int) (promptTokens * 100L / contextWindow);
+        int budget = promptBudget();
+        int pct = (int) (promptTokens * 100L / budget);
         if (pct < 80) {
             contextWarnedLevel = 0;
             return;
@@ -372,12 +380,12 @@ public class AgentV2Session {
         }
         contextWarnedLevel = level;
         String text = level >= 2
-                ? "⚠️ Контекстное окно модели почти исчерпано: " + promptTokens + " из "
-                        + contextWindow + " токенов (" + pct + "%). Ответы вот-вот начнут "
-                        + "обрезаться — начните новый диалог или включите сжатие контекста."
-                : "Контекстное окно модели заполнено на " + pct + "% (" + promptTokens + " из "
-                        + contextWindow + " токенов). При дальнейшем росте ответы начнут "
-                        + "обрезаться — включите сжатие контекста.";
+                ? "⚠️ Безопасный бюджет prompt почти исчерпан: " + promptTokens + " из "
+                        + budget + " токенов (" + pct + "%). Ещё " + outputReserve()
+                        + " токенов зарезервировано под ответ. Рекомендуется сжать контекст."
+                : "Бюджет prompt заполнен на " + pct + "% (" + promptTokens + " из "
+                        + budget + " токенов). Полное окно: " + contextWindow
+                        + "; под ответ зарезервировано " + outputReserve() + ".";
         ObjectNode note = MAPPER.createObjectNode();
         note.put("text", text);
         if (level >= 2) {
@@ -386,8 +394,8 @@ public class AgentV2Session {
         }
         listener.on("note", note);
         emitTranscript("note", note);
-        LOG.warning("Agent session " + id + ": context window " + pct + "% full ("
-                + promptTokens + "/" + contextWindow + ")");
+        LOG.warning("Agent session " + id + ": prompt budget " + pct + "% full ("
+                + promptTokens + "/" + budget + ", contextWindow=" + contextWindow + ")");
     }
 
     /** Persists a transcript entry; persistence errors are logged, not thrown. */
@@ -715,6 +723,7 @@ public class AgentV2Session {
         turnMcpErrors.set(0);
         turnMcpCallsByServer.clear();
         turnMcpErrorsByServer.clear();
+        toolCallLoopGuard.reset();
         history.add(new Entry("user", userMessage));
         emitHistory("user", userMessage);
         emitTranscriptText("user", userMessage);
@@ -1055,12 +1064,12 @@ public class AgentV2Session {
                                 llmCalls, totalToolCalls, false, lastCallCompletion);
                         return;
                     }
-                    String feedback = toolsEnabled
-                            ? "[ошибка протокола]: Вызов инструмента не распознан — JSON повреждён. "
-                                    + "Повторите вызов СТРОГО одним JSON-объектом без markdown "
-                                    + "или дайте финальный ответ обычным текстом."
-                            : "[ошибка протокола]: Внешние инструменты отключены. "
-                                    + "Не выдавай JSON вызова инструмента; дайте ответ обычным текстом.";
+                    String feedback = "[ошибка протокола]: Вызов не распознан — JSON повреждён. "
+                            + "Повторите вызов СТРОГО одним валидным JSON-объектом без markdown и обратных кавычек. "
+                            + "Для complete_plan_step поле result должно быть обычной JSON-строкой с экранированными кавычками: "
+                            + "{\"tool\":\"complete_plan_step\",\"args\":{\"result\":\"{\\\"language\\\":\\\"Rust\\\"}\"}}. "
+                            + (toolsEnabled ? "Или дайте финальный ответ обычным текстом."
+                                    : "Внешние инструменты отключены, но внутренние команды плана разрешены.");
                     history.add(new Entry("tool", feedback));
                     emitHistory("tool", feedback);
                     continue;
@@ -1121,6 +1130,23 @@ public class AgentV2Session {
                                 + ": reply truncated by token limit (finish_reason=length)");
                     }
                     ObjectNode progressState = dialogStore.taskState(id);
+                    if (progressState != null && !toolsEnabled && mcpServerIds.isEmpty()
+                            && "off".equals(ragMode) && dialogStore.invariants(true).isEmpty()) {
+                        TaskStateMachine.SimpleCompletion simple = TaskStateMachine.completeSimpleSingleStep(
+                                progressState, finalReply);
+                        if (simple.completed()) {
+                            dialogStore.saveTaskState(id, simple.state());
+                            listener.on("task_state", simple.state());
+                            history.add(new Entry("assistant", finalReply));
+                            emitHistory("assistant", finalReply);
+                            publishReply(finalReply, listener, true);
+                            emitPlan(listener);
+                            dialogStore.logAction(id, "simple_single_step_completed", simple.state().toString());
+                            emitDone(listener, totalPrompt, totalCompletion, hasUsage,
+                                    llmCalls, totalToolCalls, false, lastCallCompletion);
+                            return;
+                        }
+                    }
                     if (progressState != null && !TaskStateMachine.validationReady(progressState)) {
                         String feedback = "[обязательные шаги не выполнены]: Финальный ответ и валидация пока запрещены. "
                                 + "Выполни текущий шаг '" + progressState.path("step").asText("")
@@ -1305,7 +1331,20 @@ public class AgentV2Session {
                     final AgentProtocol.ToolCall call = calls.get(i);
                     CompletableFuture<AgentTools.ToolResult> future = CompletableFuture.supplyAsync(() -> {
                         try {
-                            return executeValidated(call, listener, index);
+                            ToolCallLoopGuard.Decision repetition = toolCallLoopGuard.before(call);
+                            if (!repetition.allowed()) {
+                                dialogStore.logAction(id, "repeated_tool_blocked", MAPPER.createObjectNode()
+                                        .put("tool", call.tool()).put("signature", repetition.signature())
+                                        .put("repetitions", repetition.repetitions()).toString());
+                                ObjectNode note = MAPPER.createObjectNode().put("text",
+                                        "Повторный вызов " + call.tool() + " заблокирован: используйте уже полученный результат.");
+                                listener.on("note", note);
+                                emitTranscript("note", note);
+                                return repetition.blockedResult();
+                            }
+                            AgentTools.ToolResult executed = executeValidated(call, listener, index);
+                            toolCallLoopGuard.after(repetition.signature(), executed);
+                            return executed;
                         } catch (IOException e) {
                             throw new UncheckedIOException(e);
                         }
@@ -1502,12 +1541,24 @@ public class AgentV2Session {
     /** One logged LLM call; the request JSON contains exactly the assembled messages. */
     private LlmClient.ChatResult callLlm(List<LlmClient.Message> messages, Listener listener,
                                          boolean streamTokens, String kind) throws IOException {
+        return callLlm(messages, listener, streamTokens, kind, false);
+    }
+
+    private LlmClient.ChatResult callLlm(List<LlmClient.Message> messages, Listener listener,
+                                         boolean streamTokens, String kind,
+                                         boolean loopRecovery) throws IOException {
         long started = System.nanoTime();
+        LlmClient.ChatOptions options = loopRecovery
+                ? loopRecoveryOptions(streamTokens) : configuredOptions(streamTokens);
         ObjectNode request = MAPPER.createObjectNode();
         request.put("model", client.model());
         request.put("stream", true);
-        if (!streamTokens) request.put("reasoning_effort", "none");
-        else if (scheduledReasoningEffort != null) request.put("reasoning_effort", scheduledReasoningEffort);
+        if (options.reasoningEffort() != null) request.put("reasoning_effort", options.reasoningEffort());
+        if (options.maxTokens() != null) request.put("max_tokens", options.maxTokens());
+        if (options.temperature() != null) request.put("temperature", options.temperature());
+        if (options.topP() != null) request.put("top_p", options.topP());
+        if (options.repeatPenalty() != null) request.put("repeat_penalty", options.repeatPenalty());
+        request.put("loop_detection", options.loopDetection());
         ArrayNode requestMessages = request.putArray("messages");
         for (LlmClient.Message m : messages) {
             requestMessages.addObject().put("role", m.role()).put("content", m.content());
@@ -1518,16 +1569,17 @@ public class AgentV2Session {
             // A restored/requested pause takes effect before every service or
             // chat request; no new LLM work starts until the user resumes.
             if (!awaitPauseIfRequested(listener)) return null;
-            LlmClient.ChatOptions options = streamTokens
-                    ? new LlmClient.ChatOptions("none", "", null, List.of(), scheduledReasoningEffort, null)
-                    : new LlmClient.ChatOptions("none", "", null, List.of(), "none", null);
             // With active invariants the final answer is shown only after the code gate.
             boolean forwardContent = streamTokens && !scheduledRun && dialogStore.invariants(true).isEmpty();
+            // Every LLM attempt owns a fresh visible candidate. If the code gate
+            // rejects it and requests another attempt, the next text must replace
+            // the rejected candidate rather than append to the same chat bubble.
+            if ("chat".equals(kind) && !loopRecovery) {
+                listener.on("response_start", MAPPER.createObjectNode());
+            }
             result = client.chatStream(messages, options,
                     token -> {
-                        if (!forwardContent) {
-                            return;
-                        }
+                        if (!forwardContent) return;
                         ObjectNode json = MAPPER.createObjectNode();
                         json.put("text", token);
                         try {
@@ -1537,9 +1589,7 @@ public class AgentV2Session {
                         }
                     },
                     reasoningToken -> {
-                        if (!streamTokens) {
-                            return;
-                        }
+                        if (!streamTokens) return;
                         ObjectNode json = MAPPER.createObjectNode();
                         json.put("text", reasoningToken);
                         try {
@@ -1548,19 +1598,41 @@ public class AgentV2Session {
                             throw new UncheckedIOException(e);
                         }
                     },
-                    conn -> activeLlmConnection = conn);
+                    conn -> activeLlmConnection = conn,
+                    () -> aborted);
             // Keep the completed result local while paused. After resume the
             // caller processes it once: no repeated generation or history entry.
             if (!awaitPauseIfRequested(listener)) return null;
             return result;
         } catch (UncheckedIOException e) {
             throw e;
+        } catch (LlmClient.LoopDetectedException e) {
+            failure = e.getMessage();
+            if (aborted) return null;
+            dialogStore.logAction(id, "loop_detected", MAPPER.createObjectNode()
+                    .put("model", client.model()).put("kind", kind)
+                    .put("recovery", !loopRecovery).put("error", failure).toString());
+            if (loopRecovery) {
+                LOG.warning("Agent session " + id + ": loop recovery also repeated text");
+                emitError(listener, "Безопасный повтор тоже зациклился — ход остановлен. " + failure);
+                return null;
+            }
+            ObjectNode note = MAPPER.createObjectNode().put("text",
+                    "Обнаружено зацикливание модели. Повторяю один раз с коротким контекстом и без рассуждений.");
+            listener.on("note", note);
+            emitTranscript("note", note);
+            listener.on("loop_recovery", MAPPER.createObjectNode().put("kind", kind));
+            LOG.warning("Agent session " + id + ": " + failure + "; starting one minimal recovery request");
+            LlmClient.ChatResult recovered = callLlm(loopRecoveryMessages(messages), listener,
+                    streamTokens, "loop_recovery", true);
+            dialogStore.logAction(id, "loop_recovery", MAPPER.createObjectNode()
+                    .put("model", client.model()).put("success", recovered != null)
+                    .put("kind", kind).toString());
+            return recovered;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             failure = "Запрос был прерван.";
-            if (!aborted) {
-                emitError(listener, failure);
-            }
+            if (!aborted) emitError(listener, failure);
             return null;
         } catch (Exception e) {
             failure = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
@@ -1602,6 +1674,49 @@ public class AgentV2Session {
                 LOG.log(Level.WARNING, "Failed to persist/emit v2 LLM log", e);
             }
         }
+    }
+
+    private LlmClient.ChatOptions configuredOptions(boolean streamTokens) {
+        JsonNode config = generationConfig;
+        if (config == null) {
+            return new LlmClient.ChatOptions("none", "", null, List.of(),
+                    streamTokens ? scheduledReasoningEffort : "none", null, null, null, false, 5);
+        }
+        String reasoning = streamTokens
+                ? (scheduledReasoningEffort != null ? scheduledReasoningEffort
+                        : config.path("reasoningEffort").asText("low"))
+                : "none";
+        if ("default".equals(reasoning)) reasoning = null;
+        return new LlmClient.ChatOptions("none", "", config.path("maxTokens").asInt(2048), List.of(),
+                reasoning, config.path("temperature").asDouble(0.2), config.path("topP").asDouble(0.9),
+                config.path("repeatPenalty").asDouble(1.1), config.path("loopDetection").asBoolean(true),
+                config.path("loopRepeatThreshold").asInt(5));
+    }
+
+    private LlmClient.ChatOptions loopRecoveryOptions(boolean streamTokens) {
+        LlmClient.ChatOptions configured = configuredOptions(streamTokens);
+        int maxTokens = configured.maxTokens() == null ? 768 : Math.min(768, configured.maxTokens());
+        return new LlmClient.ChatOptions("none", "", maxTokens, List.of(), "none",
+                configured.temperature(), configured.topP(), configured.repeatPenalty(), true,
+                configured.loopRepeatThreshold());
+    }
+
+    /** A legal system → user pair, without the looping assistant/tool history. */
+    private List<LlmClient.Message> loopRecoveryMessages(List<LlmClient.Message> original) {
+        String user = "";
+        for (int i = original.size() - 1; i >= 0; i--) {
+            if ("user".equals(original.get(i).role())) {
+                user = original.get(i).content();
+                break;
+            }
+        }
+        if (user.isBlank() && !original.isEmpty()) user = original.get(original.size() - 1).content();
+        String instruction = "Предыдущая генерация зациклилась. Не рассуждай вслух и не повторяй намерения. "
+                + "Немедленно верни только запрошенный результат. Если требовался JSON, первым символом выведи { или [. ";
+        if (toolsEnabled) instruction += "Если нужен инструмент, верни один JSON tool call; не пиши Wait, I'll do, Let's do it "
+                + "или другие предисловия. Если данных уже достаточно, дай короткий финальный ответ без вызова.";
+        return List.of(new LlmClient.Message("system", instruction),
+                new LlmClient.Message("user", user));
     }
 
     private static ObjectNode usageJson(LlmClient.ChatResult result) {
@@ -1816,10 +1931,7 @@ public class AgentV2Session {
         }
         if ("mcp_call".equals(call.tool())) return executeMcp(call);
         try {
-            return tools.execute(call.tool(),
-                    call.args().path("name").asText(null),
-                    call.args().path("content").asText(null),
-                    call.args().path("expression").asText(null));
+            return tools.execute(call.tool(), call.args());
         } catch (Exception e) {
             LOG.log(Level.WARNING, "Agent session " + id + ": tool " + call.tool() + " failed", e);
             return new AgentTools.ToolResult(false,
@@ -2079,17 +2191,39 @@ public class AgentV2Session {
         }
         lastLayerStats = MemoryAssembler.stats(system, longTerm, workingText,
                 shortTerm.toString(), currentUser, calibration);
+        if (contextWindow > 0) {
+            lastLayerStats.put("contextWindow", contextWindow);
+            lastLayerStats.put("outputReserve", outputReserve());
+            lastLayerStats.put("safetyMargin", safetyMargin());
+            lastLayerStats.put("promptBudget", promptBudget());
+        }
         return normalizeRoles(messages);
     }
 
-    /** Fits only ST into the model window; LT and WT are never truncated. */
+    /** Reserve generation space before sending the prompt, not after an HTTP/context error. */
+    private int outputReserve() {
+        if (contextWindow <= 0) return 0;
+        int preferred = Math.max(1024, Math.min(8192, contextWindow / 4));
+        return Math.min(contextWindow / 2, preferred);
+    }
+
+    private int safetyMargin() {
+        if (contextWindow <= 0) return 0;
+        return Math.max(64, Math.min(1024, contextWindow / 20));
+    }
+
+    private int promptBudget() {
+        return contextWindow <= 0 ? 0 : Math.max(1, contextWindow - outputReserve() - safetyMargin());
+    }
+
+    /** Fits ST into the effective prompt budget; LT and WT are never truncated. */
     private List<LlmClient.Message> buildMessagesWithBudget(Listener listener) throws IOException {
         List<LlmClient.Message> messages = buildMessages();
         if (contextWindow <= 0) {
             return messages;
         }
         boolean reduced = false;
-        while (lastLayerStats.path("totalEstTokens").asInt(0) > contextWindow
+        while (lastLayerStats.path("totalEstTokens").asInt(0) > promptBudget()
                 && history.size() > 1 && slidingMessages > 1) {
             if (!"sliding".equals(compression)) {
                 slidingMessages = history.size();
@@ -2099,15 +2233,17 @@ public class AgentV2Session {
             reduced = true;
             messages = buildMessages();
         }
-        if (lastLayerStats.path("totalEstTokens").asInt(0) > contextWindow) {
-            emitError(listener, "Запрос не помещается в контекстное окно даже после сжатия short-term. "
-                    + "Long-term и working не обрезаны. Упростите конфиг агента или завершите текущую задачу.");
+        if (lastLayerStats.path("totalEstTokens").asInt(0) > promptBudget()) {
+            emitError(listener, "Запрос превышает безопасный бюджет prompt (" + promptBudget()
+                    + " из " + contextWindow + " токенов; резерв ответа " + outputReserve()
+                    + "). Short-term уже сжат. Упростите конфиг агента, RAG или завершите текущую задачу.");
             return null;
         }
         if (reduced) {
             ObjectNode note = MAPPER.createObjectNode();
-            note.put("text", "Контекст переполнен: short-term автоматически уменьшен до "
-                    + slidingMessages + " последних записей. Long-term и working сохранены целиком.");
+            note.put("text", "Для локальной генерации зарезервировано " + outputReserve()
+                    + " токенов. Short-term автоматически уменьшен до " + slidingMessages
+                    + " последних записей; лимит prompt — " + promptBudget() + ".");
             listener.on("note", note);
             emitTranscript("note", note);
         }
@@ -2133,8 +2269,10 @@ public class AgentV2Session {
             if (!"system".equals(m.role()) && (m.content() == null || m.content().isBlank())) {
                 continue;
             }
-            if (!"system".equals(m.role()) && !out.isEmpty()
-                    && out.get(out.size() - 1).role().equals(m.role())) {
+            // Qwen/LM Studio templates allow a system message only at index 0.
+            // Merge protocol, long-term, task state and working into that single
+            // leading system message instead of sending several system entries.
+            if (!out.isEmpty() && out.get(out.size() - 1).role().equals(m.role())) {
                 LlmClient.Message last = out.get(out.size() - 1);
                 out.set(out.size() - 1, new LlmClient.Message(
                         last.role(), last.content() + "\n\n" + m.content()));

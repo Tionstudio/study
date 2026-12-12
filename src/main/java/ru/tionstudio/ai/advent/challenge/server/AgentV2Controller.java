@@ -11,6 +11,7 @@ import ru.tionstudio.ai.advent.challenge.agent.AgentTools;
 import ru.tionstudio.ai.advent.challenge.agent.mcp.McpManager;
 import ru.tionstudio.ai.advent.challenge.agent.mcp.McpServerStore;
 import ru.tionstudio.ai.advent.challenge.agent.v2.AgentScheduler;
+import ru.tionstudio.ai.advent.challenge.agent.v2.AgentV2Defaults;
 import ru.tionstudio.ai.advent.challenge.agent.v2.AgentV2Session;
 import ru.tionstudio.ai.advent.challenge.agent.v2.MemoryStore;
 import ru.tionstudio.ai.advent.challenge.agent.v2.ScheduleStore;
@@ -49,6 +50,7 @@ public class AgentV2Controller {
     private final LlmClient defaultClient;
     private final AgentTools tools;
     private final RagSearchService ragSearch;
+    private final LmStudioController lmStudio;
     private final McpManager mcpManager;
     private final MemoryStore store;
     private final ScheduleStore scheduleStore;
@@ -60,13 +62,14 @@ public class AgentV2Controller {
                              List<AppConfig.ModelConfig> modelConfigs,
                              LlmClient defaultClient, AgentTools tools,
                              Map<String, CompletableFuture<Boolean>> permissionRegistry,
-                             RagSearchService ragSearch) {
+                             RagSearchService ragSearch, LmStudioController lmStudio) {
         this.clientsById = clientsById;
         this.modelConfigs = modelConfigs;
         this.defaultClient = defaultClient;
         this.tools = tools;
         this.permissionRegistry = permissionRegistry;
         this.ragSearch = ragSearch;
+        this.lmStudio = lmStudio;
         this.store = new MemoryStore(Path.of("settings.db"));
         this.mcpManager = new McpManager(new McpServerStore(Path.of("settings.db")));
         this.scheduleStore = new ScheduleStore(Path.of("settings.db"));
@@ -208,6 +211,9 @@ public class AgentV2Controller {
                 sessions.remove(sid, running);
             }
             AgentV2Session session = sessionFor(sid, client);
+            // Reloads and context/generation changes in LM Studio take effect on the next turn.
+            session.setContextWindow(contextWindow(client));
+            applyGenerationConfig(session, client);
             applySettings(session, json);
             store.saveDialogSettings(sid, json);
             ObjectNode actionDetails = MAPPER.createObjectNode();
@@ -263,15 +269,15 @@ public class AgentV2Controller {
             mcpServerIds.add(json.path("mcpServer").asText());
         }
         session.updateSettings(new AgentV2Session.Settings(
-                json.path("compression").asText("summary"),
-                json.path("contextMessages").asInt(20),
+                json.path("compression").asText(AgentV2Defaults.COMPRESSION),
+                json.path("contextMessages").asInt(AgentV2Defaults.CONTEXT_MESSAGES),
                 json.path("maxToolCalls").asInt(5),
                 json.path("planning").asBoolean(false),
-                json.path("summaryKeep").asInt(5),
-                json.path("summaryEvery").asInt(10),
-                json.path("slidingMessages").asInt(30),
-                json.path("stickyKeep").asInt(20),
-                json.path("factsMax").asInt(50),
+                json.path("summaryKeep").asInt(AgentV2Defaults.SUMMARY_KEEP),
+                json.path("summaryEvery").asInt(AgentV2Defaults.SUMMARY_EVERY),
+                json.path("slidingMessages").asInt(AgentV2Defaults.SLIDING_MESSAGES),
+                json.path("stickyKeep").asInt(AgentV2Defaults.STICKY_KEEP),
+                json.path("factsMax").asInt(AgentV2Defaults.FACTS_MAX),
                 json.path("factsConsolidate").asInt(0),
                 json.path("tools").asBoolean(false),
                 json.path("stickyFacts").asBoolean(true),
@@ -333,6 +339,8 @@ public class AgentV2Controller {
             sessions.remove(sid, existing);
         }
         AgentV2Session session = sessionFor(sid, client);
+        session.setContextWindow(contextWindow(client));
+        applyGenerationConfig(session, client);
         ArrayNode events = MAPPER.createArrayNode();
         StringBuilder reply = new StringBuilder();
         String[] status = {"success"};
@@ -680,6 +688,7 @@ public class AgentV2Controller {
             ObjectNode response = MAPPER.createObjectNode();
             response.put("sessionId", sid);
             response.put("title", store.dialogTitle(sid));
+            response.set("settings", store.dialogSettings(sid));
             response.set("memory", sessionFor(sid, defaultClient).memorySnapshot());
             sendJson(exchange, 200, response.toString());
         } catch (IllegalArgumentException e) {
@@ -1071,6 +1080,23 @@ public class AgentV2Controller {
                 String value = body.path("dialogId").asText(store.currentDialogId());
                 if (value != null && !value.isBlank()) dialogIds.add(value);
             }
+            // A deterministic hardware report is valid even when every model
+            // failed to load and therefore no chat dialog was created.
+            if ("script".equals(scope) && "local_benchmark_v1".equals(
+                    body.path("script").path("evaluation").path("type").asText())) {
+                JsonNode benchmarkValue = body.path("benchmark");
+                ObjectNode benchmark = benchmarkValue instanceof ObjectNode object
+                        ? object.deepCopy() : MAPPER.createObjectNode();
+                benchmark.set("slowdownThresholdPercent", body.path("script").path("evaluation")
+                        .path("slowdownThresholdPercent"));
+                ObjectNode response = LocalBenchmarkReporter.evaluate(benchmark);
+                response.put("requestId", requestId);
+                response.put("scope", scope);
+                for (String dialogId : dialogIds) store.appendEntry(dialogId, "analysis_result", response.toString());
+                resultSaved = true;
+                sendJson(exchange, 200, response.toString());
+                return;
+            }
             if (dialogIds.isEmpty()) {
                 sendJson(exchange, 400, errorJson("No dialogs selected for analysis."));
                 return;
@@ -1108,7 +1134,7 @@ public class AgentV2Controller {
             request.put("prompt", prompt);
             long started = System.nanoTime();
             LlmClient.ChatResult result = client.chatOnce(List.of(new LlmClient.Message("user", prompt)),
-                    new LlmClient.ChatOptions("none", "", null, List.of(), "none", null));
+                    new LlmClient.ChatOptions("none", "", null, List.of(), "none", null, null, null, false, 5));
             long duration = (System.nanoTime() - started) / 1_000_000;
             ObjectNode usage = MAPPER.createObjectNode();
             if (result.promptTokens() != null) usage.put("promptTokens", result.promptTokens());
@@ -1550,9 +1576,24 @@ public class AgentV2Controller {
 
     private Integer contextWindow(LlmClient client) {
         for (AppConfig.ModelConfig c : modelConfigs) {
-            if (clientsById.get(c.id()) == client) return c.contextWindow();
+            if (clientsById.get(c.id()) == client) {
+                if (LmStudioController.isLocal(c)) {
+                    return lmStudio.effectiveContextWindow(c.id(), c.contextWindow());
+                }
+                return c.contextWindow();
+            }
         }
         return null;
+    }
+
+    private void applyGenerationConfig(AgentV2Session session, LlmClient client) {
+        for (AppConfig.ModelConfig config : modelConfigs) {
+            if (clientsById.get(config.id()) == client) {
+                session.setGenerationConfig(lmStudio.generationConfig(config.id()));
+                return;
+            }
+        }
+        session.setGenerationConfig(null);
     }
 
     private static JsonNode readJson(HttpExchange exchange) throws IOException {

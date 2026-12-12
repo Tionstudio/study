@@ -140,7 +140,7 @@ final class RagScriptEvaluator {
             try {
                 long started = System.nanoTime();
                 LlmClient.ChatResult reply = client.chatOnce(List.of(new LlmClient.Message("user", prompt)),
-                        new LlmClient.ChatOptions("none", "", null, List.of(), "none", null));
+                        new LlmClient.ChatOptions("none", "", null, List.of(), "none", null, null, null, false, 5));
                 long duration = (System.nanoTime() - started) / 1_000_000;
                 ObjectNode usage = MAPPER.createObjectNode();
                 putUsage(usage, "promptTokens", reply.promptTokens());

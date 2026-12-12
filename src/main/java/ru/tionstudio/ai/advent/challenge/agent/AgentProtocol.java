@@ -89,8 +89,9 @@ public class AgentProtocol {
                     ask_user_choice — предложить варианты выбора и остановиться: {"tool":"ask_user_choice","args":{"question":"вопрос","options":[{"id":"demo","label":"Сделать демо"}],"allowCustom":true}}.
                     update_plan — изменить состав плана только если он стал неправильным.
                     Выполняй шаги последовательно. Не помечай шаг выполненным без фактического результата.
+                    Если план содержит один простой шаг без ввода пользователя и инструментов, сразу дай финальный ответ обычным текстом: код сам завершит шаг и задачу, complete_plan_step и отдельная валидация не нужны.
                     Если для текущего шага нужны сведения пользователя, остановись через ask_user или ask_user_choice. Если можно предложить понятные альтернативы (например, «Указать мои данные» и «Сделать демо»), ОБЯЗАТЕЛЬНО используй ask_user_choice, а не открытый вопрос. Не принимай решение за пользователя и не пропускай такой шаг самостоятельно.
-                    Финальный ответ давай обычным текстом только после завершения всех шагов.
+                    В остальных случаях финальный ответ давай обычным текстом только после завершения всех шагов.
                     Если пользователь просит запомнить факт, подтверди это и учитывай факт в дальнейших ответах.
                     """;
         }
@@ -100,7 +101,7 @@ public class AgentProtocol {
                 Доступные инструменты:
                 1. get_system_time — текущее системное время сервера. Аргументы: нет.
                 2. list_files — список файлов в рабочей директории (имя, размер, дата изменения). Аргументы: нет.
-                3. read_file — прочитать файл из рабочей директории. Аргументы: {"name": string}.
+                3. read_file — прочитать файл из рабочей директории. Аргументы: {"name": string, "startLine": number, "lineCount": number} для диапазона строк (по умолчанию 200, максимум 500) либо {"name": string, "offset": number, "length": number} для диапазона символов (length <= 20000). Без диапазона возвращаются первые 20000 символов. Если результат содержит [ЕСТЬ ПРОДОЛЖЕНИЕ], для следующей части используй указанные offset и length; никогда не повторяй ту же страницу.
                 4. write_file — создать или полностью перезаписать файл в рабочей директории. Аргументы: {"name": string, "content": string}. Требует подтверждения пользователя.
                 5. append_file — дописать текст в конец файла (файл создаётся, если его нет). Аргументы: {"name": string, "content": string}. Требует подтверждения пользователя.
                 6. delete_file — удалить файл из рабочей директории. Аргументы: {"name": string}. Требует подтверждения пользователя.
@@ -114,9 +115,10 @@ public class AgentProtocol {
                 Команды ask_user и ask_user_choice вызывай отдельно, без других инструментов.
 
                 Выполняй план последовательно: сначала получи результат текущего шага, затем вызови complete_plan_step.
+                Если план содержит один простой шаг без ввода пользователя и инструментов, сразу дай финальный ответ обычным текстом: код сам завершит шаг и задачу, complete_plan_step и отдельная валидация не нужны.
                 Если нужен свободный текст, вызови ask_user. Если можно предложить понятные альтернативы (например, «Указать мои данные» и «Сделать демо»), ОБЯЗАТЕЛЬНО используй ask_user_choice, а не открытый вопрос. Не принимай решение за пользователя и не пропускай такой шаг самостоятельно.
                 Не объединяй complete_plan_step, skip_plan_step, ask_user или ask_user_choice с другими вызовами в параллельный массив.
-                Финальный ответ давай только после завершения или обоснованного пропуска всех шагов.
+                В остальных случаях финальный ответ давай только после завершения или обоснованного пропуска всех шагов.
 
                 Правила вызова:
                 - Чтобы вызвать инструмент, ответь СТРОГО одним JSON-объектом без пояснений, без markdown и без любого другого текста:
@@ -126,6 +128,8 @@ public class AgentProtocol {
                   [{"tool": "<имя>", "args": {...}}, {"tool": "<имя>", "args": {...}}]
                   Независимые вызовы выполняются параллельно.
                 - После вызова ты получишь результат(ы) отдельными сообщениями. Проанализируй их и продолжи: вызови следующие инструменты или дай финальный ответ.
+                - JSON вызова должен быть ПЕРВЫМ символом ответа. Запрещены предисловия и обещания действия: «Wait», «I'll do», «Let's do it», «Okay, I'll output the JSON». Не описывай будущий вызов — немедленно верни сам JSON.
+                - Не повторяй вызов с тем же именем и аргументами: используй уже полученный результат и переходи к следующему шагу. Если данных достаточно, заверши работу финальным ответом.
                 - Финальный ответ пользователю давай обычным текстом (НЕ JSON).
                 - Если пользователь запретил операцию или инструмент вернул ошибку, не повторяй её без изменений — объясни ситуацию или предложи другой путь.
                 """;
@@ -169,7 +173,9 @@ public class AgentProtocol {
         return """
                 Составь краткий план решения задачи пользователя. Ответь СТРОГО одним JSON-объектом, без пояснений и markdown:
                 {"steps": [{"title":"краткая формулировка шага", "requiresUserInput":false, "requiredForValidation":true}], "appliedInvariantIds":["id"]}
-                От 1 до 7 шагов. Если задача простая — план может состоять из одного шага.
+                От 1 до 7 шагов. Если задача простая — план должен состоять из одного шага.
+                Для понятного фактического вопроса (например, «Столица Франции?») верни один шаг «Ответить на вопрос»
+                с requiresUserInput=false и requiredForValidation=true. Не создавай шаг «Уточнить запрос», если ответ уже можно дать.
                 requiresUserInput=true для любого шага, где нужны данные, решение или подтверждение пользователя
                 (например, определить содержание, уточнить требования, выбрать вариант). Не пропускай такие шаги самостоятельно.
                 requiredForValidation=true для шагов, без фактического результата которых задача не решена.
@@ -282,6 +288,7 @@ public class AgentProtocol {
         // Weak models sometimes drop the opening '{' (and even the opening
         // quote) of the call object: {"tool": ... arrives as tool": ... }
         text = repairBareToolKeys(text);
+        text = repairBacktickResultStrings(text);
         boolean looksJson = (text.startsWith("{") && text.endsWith("}"))
                 || (text.startsWith("[") && text.endsWith("]"));
         if (looksJson) {
@@ -368,6 +375,25 @@ public class AgentProtocol {
             i++;
         }
         return out.toString();
+    }
+
+    /** complete_plan_step.result is a string; tolerate weak models delimiting it with backticks. */
+    private static String repairBacktickResultStrings(String text) {
+        if (!text.contains("complete_plan_step") || !text.contains("`")) return text;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("(\"result\"\\s*:\\s*)`([\\s\\S]*?)`")
+                .matcher(text);
+        StringBuffer repaired = new StringBuffer();
+        try {
+            while (matcher.find()) {
+                matcher.appendReplacement(repaired, java.util.regex.Matcher.quoteReplacement(
+                        matcher.group(1) + MAPPER.writeValueAsString(matcher.group(2))));
+            }
+            matcher.appendTail(repaired);
+            return repaired.toString();
+        } catch (Exception e) {
+            return text;
+        }
     }
 
     /** True when the next non-space character at {@code from} is ':'. */
@@ -547,7 +573,22 @@ public class AgentProtocol {
             case "get_system_time", "list_files" -> {
                 return null;
             }
-            case "read_file", "delete_file" -> {
+            case "read_file" -> {
+                String err = checkName(args);
+                if (err != null) return err;
+                err = checkPositiveInt(args, "startLine");
+                if (err != null) return err;
+                err = checkPositiveInt(args, "lineCount");
+                if (err != null) return err;
+                if (args.has("offset")) {
+                    JsonNode offset = args.path("offset");
+                    if (!offset.isIntegralNumber() || offset.asInt() < 0) {
+                        return "Поле 'offset' должно быть целым числом >= 0.";
+                    }
+                }
+                return checkPositiveInt(args, "length");
+            }
+            case "delete_file" -> {
                 return checkName(args);
             }
             case "write_file", "append_file" -> {
@@ -666,6 +707,15 @@ public class AgentProtocol {
                 return "Неизвестный инструмент '" + tool + "'.";
             }
         }
+    }
+
+    private static String checkPositiveInt(JsonNode args, String field) {
+        if (!args.has(field)) return null;
+        JsonNode value = args.path(field);
+        if (!value.isIntegralNumber() || value.asInt() <= 0) {
+            return "Поле '" + field + "' должно быть целым числом > 0.";
+        }
+        return null;
     }
 
     private static String checkName(JsonNode args) {

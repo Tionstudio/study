@@ -133,6 +133,44 @@ public final class TaskStateMachine {
         return hasCompletedRequiredStep;
     }
 
+    public record SimpleCompletion(boolean completed, ObjectNode state, String reason) { }
+
+    /**
+     * Completes a single in-progress step directly from its textual answer.
+     * This is deliberately separate from the general transition graph: tasks
+     * with tools, external context or invariants never use this shortcut.
+     */
+    public static SimpleCompletion completeSimpleSingleStep(JsonNode source, String answer) {
+        if (source == null || Stage.parse(source.path("stage").asText("")) != Stage.EXECUTION) {
+            return new SimpleCompletion(false, null, "Прямое завершение доступно только на этапе execution.");
+        }
+        JsonNode plan = source.path("plan");
+        if (!plan.isArray() || plan.size() != 1) {
+            return new SimpleCompletion(false, null, "Прямое завершение доступно только для плана из одного шага.");
+        }
+        JsonNode step = plan.get(0);
+        if (!"in_progress".equals(step.path("status").asText())) {
+            return new SimpleCompletion(false, null, "Единственный шаг должен находиться в работе.");
+        }
+        if (step.path("requiresUserInput").asBoolean(false)) {
+            return new SimpleCompletion(false, null, "Шаг требует ввода пользователя.");
+        }
+        if (answer == null || answer.isBlank()) {
+            return new SimpleCompletion(false, null, "Нельзя завершить шаг пустым ответом.");
+        }
+        ObjectNode next = source.deepCopy();
+        ObjectNode completedStep = (ObjectNode) next.path("plan").get(0);
+        completedStep.put("status", "done");
+        completedStep.put("result", answer.trim());
+        next.put("stage", Stage.DONE.wireName());
+        next.put("step", "Задача завершена");
+        next.put("expected", "Ответ пользователю");
+        next.put("validationStatus", "not_required");
+        next.put("validationFeedback", "Отдельная валидация не требуется для простого одношагового ответа.");
+        next.put("revision", source.path("revision").asInt(0) + 1);
+        return new SimpleCompletion(true, next, "Простой одношаговый план завершён основным ответом.");
+    }
+
     /** Applies an already approved transition and increments the revision. */
     public static ObjectNode apply(JsonNode source, Stage target, String step, String expected) {
         ObjectNode next = source.deepCopy();

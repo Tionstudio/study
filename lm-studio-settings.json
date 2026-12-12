@@ -1,0 +1,9 @@
+{
+  "qwen36" : {
+    "contextLength" : 18192,
+    "evalBatchSize" : 512,
+    "flashAttention" : true,
+    "offloadKvCacheToGpu" : true,
+    "reloadOnMismatch" : false
+  }
+}

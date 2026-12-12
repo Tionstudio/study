@@ -1,5 +1,7 @@
 package ru.tionstudio.ai.advent.challenge.agent;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -65,6 +67,20 @@ public class AgentTools {
         };
     }
 
+    /** Dispatches a full tool call, including read_file pagination arguments. */
+    public ToolResult execute(String tool, JsonNode args) {
+        return switch (tool) {
+            case "get_system_time" -> getSystemTime();
+            case "list_files" -> listFiles();
+            case "read_file" -> readFile(args.path("name").asText(null), args);
+            case "write_file" -> writeFile(args.path("name").asText(null), args.path("content").asText(null));
+            case "append_file" -> appendFile(args.path("name").asText(null), args.path("content").asText(null));
+            case "delete_file" -> deleteFile(args.path("name").asText(null));
+            case "calculate" -> calculate(args.path("expression").asText(null));
+            default -> new ToolResult(false, "Неизвестный инструмент: " + tool);
+        };
+    }
+
     public ToolResult getSystemTime() {
         LocalDateTime now = LocalDateTime.now();
         return new ToolResult(true, "Текущее системное время сервера: "
@@ -98,6 +114,11 @@ public class AgentTools {
     }
 
     public ToolResult readFile(String name) {
+        return readFile(name, null);
+    }
+
+    /** Reads a bounded line or character range; every partial result includes a continuation. */
+    public ToolResult readFile(String name, JsonNode range) {
         Path file;
         try {
             file = resolve(name);
@@ -109,14 +130,61 @@ public class AgentTools {
         }
         try {
             String text = Files.readString(file, StandardCharsets.UTF_8);
-            if (text.length() > MAX_READ_CHARS) {
-                text = text.substring(0, MAX_READ_CHARS)
-                        + "\n… (файл обрезан до " + MAX_READ_CHARS + " символов)";
+            boolean lineRange = range != null && (range.has("startLine") || range.has("lineCount"));
+            int startLine = range == null ? 1 : Math.max(1, range.path("startLine").asInt(1));
+            int lineCount = range == null ? 200 : Math.max(1, Math.min(500, range.path("lineCount").asInt(200)));
+            int offset = range == null ? 0 : Math.max(0, range.path("offset").asInt(0));
+            int length = range == null ? MAX_READ_CHARS
+                    : Math.max(1, Math.min(MAX_READ_CHARS, range.path("length").asInt(MAX_READ_CHARS)));
+            if (lineRange) {
+                String[] rawLines = text.split("(?<=\\n)", -1);
+                if (startLine > rawLines.length) {
+                    return new ToolResult(false, "startLine=" + startLine + " превышает число строк файла: "
+                            + rawLines.length + ".");
+                }
+                int startOffset = 0;
+                for (int i = 0; i < startLine - 1; i++) startOffset += rawLines[i].length();
+                StringBuilder selected = new StringBuilder();
+                int nextOffset = startOffset;
+                int endLine = startLine - 1;
+                int last = Math.min(rawLines.length, startLine + lineCount - 1);
+                for (int i = startLine - 1; i < last; i++) {
+                    String clean = rawLines[i].replaceFirst("[\\r\\n]+$", "");
+                    int remaining = MAX_READ_CHARS - selected.length();
+                    if (remaining <= 0) break;
+                    int accepted = Math.min(clean.length(), remaining);
+                    if (accepted > 0) selected.append(clean, 0, accepted);
+                    if (accepted < clean.length()) {
+                        nextOffset += accepted;
+                        break;
+                    }
+                    nextOffset += rawLines[i].length();
+                    endLine = i + 1;
+                    if (i + 1 < last && selected.length() < MAX_READ_CHARS) selected.append('\n');
+                }
+                String result = "Содержимое файла " + name + " — строки " + startLine + "–"
+                        + Math.max(startLine, endLine) + " из " + rawLines.length + ":\n" + selected;
+                if (nextOffset < text.length()) result += continuation(name, nextOffset);
+                return new ToolResult(true, result);
             }
-            return new ToolResult(true, "Содержимое файла " + name + ":\n" + text);
+            if (offset > text.length()) {
+                return new ToolResult(false, "offset=" + offset + " превышает размер файла: "
+                        + text.length() + " символов.");
+            }
+            int end = Math.min(text.length(), offset + length);
+            String result = "Содержимое файла " + name + " — символы " + offset + "–" + end
+                    + " из " + text.length() + ":\n" + text.substring(offset, end);
+            if (end < text.length()) result += continuation(name, end);
+            return new ToolResult(true, result);
         } catch (IOException e) {
             return new ToolResult(false, "Не удалось прочитать файл " + name + ": " + e.getMessage());
         }
+    }
+
+    private static String continuation(String name, int nextOffset) {
+        return "\n… [ЕСТЬ ПРОДОЛЖЕНИЕ] Для следующей части вызови read_file с аргументами: "
+                + "{\"name\":\"" + name + "\",\"offset\":" + nextOffset
+                + ",\"length\":" + MAX_READ_CHARS + "}. Не повторяй чтение с offset=0.";
     }
 
     public ToolResult writeFile(String name, String content) {

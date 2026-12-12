@@ -1,0 +1,88 @@
+{
+  "description": "Аппаратный benchmark LM Studio: qwen3.5-9b и более крупная qwen3.6-35b-a3b. Три независимых запроса повторяются для каждого контекста от 4096 до 32768. После первой ошибки или пустого ответа рост контекста для этой модели прекращается. RAG, инструменты, планирование и вспомогательная память отключены.",
+  "evaluation": {
+    "type": "local_benchmark_v1",
+    "contextSweep": [4096, 8192, 16384, 32768],
+    "unloadBeforeFirst": true,
+    "unloadOtherModels": true,
+    "stopOnError": true,
+    "slowdownThresholdPercent": 30,
+    "ramSampleIntervalMs": 2000
+  },
+  "dialogs": [
+    {
+      "name": "Qwen 3.5 9B",
+      "settings": {
+        "model": "qwen35",
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "ragKbId": "",
+        "ragMode": "off",
+        "modelLoad": {
+          "contextLength": 4096,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true
+        }
+      },
+      "messages": [
+        {
+          "label": "Короткий",
+          "text": "Столица Франции?"
+        },
+        {
+          "label": "Средний",
+          "text": "Составь краткий JSON без Markdown с полями language, paradigm и use_case для языка Rust. Ответ не должен содержать рассуждений."
+        },
+        {
+          "label": "Длинный prompt",
+          "text": "Ниже дан журнал. Не рассуждай вслух. Верни только JSON с полями incident, severity и action.\n\n{{longText}}",
+          "repeat": 100,
+          "repeatUnit": "Запись мониторинга: сервис billing-api, дата 2026-12-12, severity=critical, incident=DB-Pool-Exhausted, наблюдение=пул соединений исчерпан, action=перезапустить под и проверить утечку соединений. Остальные события информационные.\n"
+        }
+      ]
+    },
+    {
+      "name": "Qwen 3.6 35B A3B · более крупная модель",
+      "settings": {
+        "model": "qwen36",
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "ragKbId": "",
+        "ragMode": "off",
+        "modelLoad": {
+          "contextLength": 4096,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true
+        }
+      },
+      "messages": [
+        {
+          "label": "Короткий",
+          "text": "Столица Франции?"
+        },
+        {
+          "label": "Средний",
+          "text": "Составь краткий JSON без Markdown с полями language, paradigm и use_case для языка Rust. Ответ не должен содержать рассуждений."
+        },
+        {
+          "label": "Длинный prompt",
+          "text": "Ниже дан журнал. Не рассуждай вслух. Верни только JSON с полями incident, severity и action.\n\n{{longText}}",
+          "repeat": 100,
+          "repeatUnit": "Запись мониторинга: сервис billing-api, дата 2026-12-12, severity=critical, incident=DB-Pool-Exhausted, наблюдение=пул соединений исчерпан, action=перезапустить под и проверить утечку соединений. Остальные события информационные.\n"
+        }
+      ]
+    }
+  ]
+}

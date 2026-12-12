@@ -38,16 +38,34 @@
         .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(400px, 500px); gap: 14px; }
         .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
         .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-        .settings { padding: 12px 14px; }
+        .settings { padding: 10px 12px; }
         .settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-        .settings-grid { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 10px 14px; align-items: end; }
-        .control { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-        .control label, .label { font-size: 12px; font-weight: 600; color: var(--muted); }
+        .settings-stack { display: flex; flex-direction: column; gap: 8px; }
+        .settings-toolbar { display: grid; grid-template-columns: minmax(220px, 1.3fr) minmax(220px, 1fr) minmax(260px, 1fr); gap: 10px 14px; align-items: start; }
+        .settings-toolbar .input-row { align-items: flex-end; }
+        .settings-toolbar .input-row select { min-width: 0; }
+        .settings-group { border: 1px solid var(--line); border-radius: 8px; background: color-mix(in oklch, var(--surface), var(--bg) 25%); }
+        .settings-group > summary { padding: 8px 10px; cursor: pointer; color: var(--ink); font-size: 12px; font-weight: 600; user-select: none; }
+        .settings-group[open] > summary { border-bottom: 1px solid var(--line); }
+        .settings-group-body { padding: 10px; display: flex; flex-direction: column; gap: 12px; }
+        .settings-section-grid { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 10px 14px; align-items: start; }
+        .settings-subgroup { border-top: 1px solid var(--line); padding-top: 10px; }
+        .settings-subgroup-title { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+        .local-model-list { display: flex; flex-direction: column; gap: 6px; }
+        .local-model-row { display: grid; grid-template-columns: minmax(180px, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+        .local-model-name { font-weight: 600; overflow-wrap: anywhere; }
+        .local-model-meta { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+        .local-model-actions { display: flex; gap: 6px; }
+        .model-operation-bar { display: flex; gap: 10px; align-items: center; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); }
+        .model-operation-text { flex: 1; color: var(--accent-dark); font-size: 12px; }
+        .control { min-width: 0; display: flex; flex-direction: column; gap: 4px; align-self: start; }
+        .control label, .label { min-height: 17px; font-size: 12px; font-weight: 600; color: var(--muted); line-height: 1.35; }
         select, input[type="number"], textarea {
             width: 100%; border: 1px solid var(--line); border-radius: 7px;
             background: var(--surface); color: var(--ink); padding: 7px 9px;
         }
-        .checks { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; min-height: 35px; flex-wrap: wrap; }
+        select, input[type="number"] { min-height: 35px; }
+        .checks { grid-column: 1 / -1; display: flex; gap: 12px 16px; align-items: center; min-height: 35px; flex-wrap: wrap; }
         .checks label { display: flex; gap: 7px; align-items: center; white-space: nowrap; }
         .mcp-multiselect { position: relative; min-width: 190px; }
         #mcpSelector { width: 100%; text-align: left; }
@@ -85,6 +103,9 @@
         .empty { margin: auto; max-width: 480px; text-align: center; color: var(--muted); line-height: 1.6; }
         .msg { max-width: 88%; padding: 10px 13px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
         .msg.user { align-self: flex-end; background: var(--accent-dark); color: var(--surface); border-bottom-right-radius: 4px; }
+        .msg.user .long-message { margin-top: 7px; border-top: 1px solid color-mix(in oklch, var(--surface), transparent 70%); padding-top: 5px; }
+        .msg.user .long-message summary { cursor: pointer; font-size: 12px; opacity: .85; }
+        .msg.user .long-message pre { max-height: 360px; overflow: auto; margin: 8px 0 0; padding: 9px; border-radius: 7px; background: color-mix(in oklch, var(--ink), transparent 25%); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 var(--code); }
         .msg.assistant { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
         .msg.assistant.md { white-space: normal; }
         .msg.assistant.md p { margin: 4px 0; }
@@ -279,7 +300,9 @@
         .status.error { color: var(--danger); }
         .hidden { display: none !important; }
         @media (max-width: 1250px) {
-            .settings-grid { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+            .settings-section-grid { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+            .settings-toolbar { grid-template-columns: repeat(2, minmax(210px, 1fr)); }
+            .settings-toolbar .control:last-child { grid-column: 1 / -1; }
             .workspace { grid-template-columns: minmax(0, 1fr) 400px; }
         }
         @media (max-width: 900px) {
@@ -291,7 +314,12 @@
             .nav { margin-left: 0; }
         }
         @media (max-width: 520px) {
-            .settings-grid { grid-template-columns: 1fr; }
+            .settings-section-grid, .settings-toolbar { grid-template-columns: 1fr; }
+            .settings-toolbar .control:last-child { grid-column: auto; }
+            .local-model-row { grid-template-columns: 1fr; }
+            .local-model-actions { justify-content: stretch; }
+            .local-model-actions .btn { flex: 1; }
+            .model-operation-bar { align-items: stretch; flex-direction: column; }
             .input-row { flex-direction: column; }
             #send { min-height: 44px; }
             .msg { max-width: 96%; }
@@ -309,56 +337,107 @@
 <div class="app">
     <header class="header">
         <h1>Агент с явной памятью</h1><span class="badge">v2</span>
-        <nav class="nav"><a href="/chat_agent.html">Агент v1</a><a href="/index.html">Обычный чат</a></nav>
+        <nav class="nav"><a href="/rag.html">Базы знаний</a></nav>
     </header>
 
     <div class="workspace">
         <main class="main">
             <section class="panel settings" aria-label="Настройки агента">
                 <fieldset id="settingsFieldset">
-                    <div class="settings-grid">
-                        <div class="control"><label for="mainModel">Основная модель</label><select id="mainModel"></select></div>
-                        <div class="control"><label for="analysisModel">Модель анализа</label><select id="analysisModel"></select></div>
-                        <div class="control"><label for="profileSelect">Профиль агента · до первого сообщения</label><div class="input-row"><select id="profileSelect" title="Выберите начальные правила Long-term"></select><button id="applyProfile" class="btn small" type="button" title="Применить выбранный профиль к пустому диалогу">Применить</button></div></div>
-                        <div class="control"><label for="compression">Сжатие short-term</label>
-                            <select id="compression">
-                                <option value="none">Без сжатия</option><option value="lastN">Последние N сообщений</option>
-                                <option value="sliding">Sliding Window</option>
-                                <option value="summary" selected>Summary + последние N</option>
-                            </select>
+                    <div class="settings-stack">
+                        <div class="settings-toolbar">
+                            <div class="control"><label for="mainModel">Основная модель</label><select id="mainModel"></select><div id="modelRuntimeInfo" class="status" aria-live="polite"></div></div>
+                            <div class="control"><label for="profileSelect">Профиль агента · до первого сообщения</label><div class="input-row"><select id="profileSelect" title="Выберите начальные правила Long-term"></select><button id="applyProfile" class="btn small" type="button" title="Применить выбранный профиль к пустому диалогу">Применить</button></div></div>
+                            <div class="control"><label for="settingsPreset">Пресет настроек</label><div class="input-row"><select id="settingsPreset" title="Набор параметров контекста и RAG; модель, база, профиль, инструменты и MCP не меняются"><option value="balanced">Баланс</option><option value="quality">Качество</option><option value="speed">Скорость</option></select><button id="applySettingsPreset" class="btn small" type="button" title="Применить пресет к текущему диалогу и сохранить настройки выбранной базы">Применить</button></div></div>
                         </div>
-                        <div class="control"><label for="windowSize" id="windowLabel">N / размер окна</label><input id="windowSize" type="number" min="1" max="500" value="20"></div>
-                        <div class="control" id="everyControl"><label for="summaryEvery">Summary: каждые M</label><input id="summaryEvery" type="number" min="1" max="200" value="10"></div>
-                        <div class="control"><label for="stickyKeep">Факты: пакет M сообщений</label><input id="stickyKeep" type="number" min="1" max="500" value="20"></div>
-                        <div class="control"><label for="factsMax">Максимум sticky-фактов</label><input id="factsMax" type="number" min="5" max="500" value="50"></div>
-                        <div class="control"><label for="maxToolCalls">Максимум вызовов подряд</label><input id="maxToolCalls" type="number" min="1" max="50" value="5"></div>
-                        <div class="checks"><label><input id="stickyFacts" type="checkbox" checked> Sticky-факты</label><label hidden title="Конечный автомат и планирование работают всегда"><input id="planning" type="checkbox" checked> Планирование</label><label><input id="tools" type="checkbox"> Инструменты</label><div class="mcp-multiselect"><button id="mcpSelector" class="btn small" type="button" aria-haspopup="true" aria-expanded="false">MCP: нет ▼</button><div id="mcpMenu" class="mcp-menu hidden"><div id="mcpOptions"></div><div class="mcp-menu-actions"><button id="mcpSelectAll" class="btn small" type="button">Выбрать все</button><button id="mcpSelectNone" class="btn small" type="button">Снять выбор</button><button id="addMcpServer" class="btn small primary" type="button">＋ Добавить MCP</button></div></div></div><button id="mcpConnectionStatus" class="btn small" type="button" title="Подключить выбранные MCP">○ Не подключено</button></div>
-                        <div class="checks" style="align-items:end">
-                            <div class="control"><label for="ragKbId">База знаний · <a href="/rag.html" target="_blank">управление</a></label><select id="ragKbId"><option value="">Не подключена</option></select></div>
-                            <div class="control"><label for="ragMode">RAG</label><select id="ragMode"><option value="off">Выключен</option><option value="automatic">Автоматический retrieval</option><option value="tool">Инструмент rag_search</option></select></div>
-                            <div class="control"><label for="ragSearchType">Поиск</label><select id="ragSearchType"><option value="hybrid">Гибрид</option><option value="vector">Vector</option><option value="bm25">BM25</option></select></div>
-                            <div class="control"><label for="ragPreFilterTopK" title="Сколько лучших результатов первичного поиска передать фильтрам">topK до фильтрации</label><input id="ragPreFilterTopK" type="number" min="1" max="100" value="15"></div>
-                            <div class="control"><label for="ragTopK" title="Сколько прошедших фильтры чанков добавить в контекст">topK после фильтрации</label><input id="ragTopK" type="number" min="1" max="20" value="5"></div>
-                            <div class="control"><label for="ragMinScore">Мин. score</label><input id="ragMinScore" type="number" min="0" step="0.001" value="0"></div>
-                            <div class="control"><label for="ragSufficiencyEnabled" title="После всех фильтров проверяет лучший нормализованный score. При пустой выдаче или значении ниже порога отвечает о недостаточности данных без вызова основной LLM">Отказ при недостаточности</label><select id="ragSufficiencyEnabled"><option value="false">Выключен</option><option value="true">Включен</option></select></div>
-                            <div class="control"><label for="ragSufficiencyThreshold" title="Порог от 0 до 1 для лучшего чанка итоговой выдачи. Используется нормализованная оценка, а не сырой RRF-score">Порог достаточности</label><input id="ragSufficiencyThreshold" type="number" min="0" max="1" step="0.01" value="0.6"></div>
-                            <div class="control"><label for="ragMaxTokens">Бюджет токенов</label><input id="ragMaxTokens" type="number" min="100" max="20000" step="100" value="3000"></div>
-                            <div class="control"><label for="ragMaxPerDocument" title="Ограничение числа чанков из одного документа. 0 — без ограничения: удобно для базы из одного документа">Макс. чанков / документ</label><input id="ragMaxPerDocument" type="number" min="0" max="50" value="0"></div>
-                            <div class="control"><label for="ragNeighborWindow" title="Сколько соседних чанков с каждой стороны добавить после фильтрации. 0 — не добавлять. Не изменяет основной topK">Соседние чанки ±N</label><input id="ragNeighborWindow" type="number" min="0" max="3" value="0"></div>
-                            <div class="control"><label for="ragParentContext" title="Добавить все чанки того же раздела в пределах бюджета токенов. Подходит для инструкций, разделённых на несколько чанков">Родительский раздел</label><select id="ragParentContext"><option value="false">Не добавлять</option><option value="true">Добавлять раздел</option></select></div>
-                        </div>
-                        <div class="checks" style="align-items:end">
-                            <div class="control"><label for="ragRewriteEnabled" title="Отдельный LLM-запрос формирует поисковую строку до vector/BM25-поиска; при ошибке используется исходный вопрос">Переформулировка запроса</label><select id="ragRewriteEnabled"><option value="false">Выключена</option><option value="true">Включена</option></select></div>
-                            <div class="control"><label for="ragRewriteModel" title="Обязательна при включённой переформулировке; не совпадает автоматически с основной моделью">Модель переформулировки</label><select id="ragRewriteModel"><option value="">Не выбрана</option></select></div>
-                            <div class="control"><label for="ragFilterMode" title="Фильтры применяются к расширенному пулу кандидатов до topK">Фильтр релевантности</label><select id="ragFilterMode"><option value="off">Выключен</option><option value="similarity">Similarity</option><option value="heuristic">Эвристика</option><option value="llm">LLM</option><option value="similarity_llm">Similarity + LLM</option><option value="heuristic_llm">Эвристика + LLM</option><option value="all">Все фильтры</option></select></div>
-                            <div class="control"><label for="ragSimilarityThreshold" title="Минимальная cosine similarity; для BM25 используется отдельный порог">Мин. similarity</label><input id="ragSimilarityThreshold" type="number" min="0" max="1" step="0.01" value="0.4"></div>
-                            <div class="control"><label for="ragBm25Threshold" title="Минимальный исходный BM25 score при поиске только BM25">Мин. BM25</label><input id="ragBm25Threshold" type="number" min="0" step="0.1" value="0"></div>
-                            <div class="control"><label for="ragHeuristicThreshold" title="Максимум из семантической, лексической и взвешенной терминной оценки">Мин. эвристика</label><input id="ragHeuristicThreshold" type="number" min="0" max="1" step="0.01" value="0.4"></div>
-                            <div class="control"><label for="ragRelevanceModel" title="Обязательна для режимов с LLM; основная модель не используется">Модель фильтра</label><select id="ragRelevanceModel"><option value="">Не выбрана</option></select></div>
-                            <div class="control"><label for="ragLlmThreshold" title="Минимальная confidence модели фильтра">Мин. уверенность LLM</label><input id="ragLlmThreshold" type="number" min="0" max="1" step="0.01" value="0.6"></div>
-                            <div class="control"><label for="ragFilterCandidates" title="Сколько лучших кандидатов проверять и передавать LLM">Кандидатов на фильтр</label><input id="ragFilterCandidates" type="number" min="1" max="30" value="10"></div>
-                            <div class="control"><label for="ragRelevanceOnError" title="Поведение при недоступности или некорректном ответе LLM-фильтра">Ошибка LLM-фильтра</label><select id="ragRelevanceOnError"><option value="original">Использовать исходную выдачу</option><option value="empty">Отвечать без RAG-контекста</option></select></div>
-                        </div>
+
+                        <details class="settings-group">
+                            <summary>Память и инструменты</summary>
+                            <div class="settings-group-body">
+                                <div class="settings-section-grid">
+                                    <div class="control"><label for="analysisModel">Модель анализа</label><select id="analysisModel"></select></div>
+                                    <div class="control"><label for="compression">Сжатие short-term</label>
+                                        <select id="compression">
+                                            <option value="none">Без сжатия</option><option value="lastN">Последние N сообщений</option>
+                                            <option value="sliding">Sliding Window</option>
+                                            <option value="summary" selected>Summary + последние N</option>
+                                        </select>
+                                    </div>
+                                    <div class="control"><label for="windowSize" id="windowLabel">N / размер окна</label><input id="windowSize" type="number" min="1" max="500" value="5"></div>
+                                    <div class="control" id="everyControl"><label for="summaryEvery">Summary: каждые M</label><input id="summaryEvery" type="number" min="1" max="200" value="10"></div>
+                                    <div class="control"><label for="stickyKeep">Факты: пакет M сообщений</label><input id="stickyKeep" type="number" min="1" max="500" value="20"></div>
+                                    <div class="control"><label for="factsMax">Максимум sticky-фактов</label><input id="factsMax" type="number" min="5" max="500" value="50"></div>
+                                    <div class="control"><label for="maxToolCalls">Максимум вызовов подряд</label><input id="maxToolCalls" type="number" min="1" max="50" value="5"></div>
+                                    <div class="checks"><label><input id="stickyFacts" type="checkbox" checked> Sticky-факты</label><label hidden title="Конечный автомат и планирование работают всегда"><input id="planning" type="checkbox" checked> Планирование</label><label><input id="tools" type="checkbox"> Инструменты</label><div class="mcp-multiselect"><button id="mcpSelector" class="btn small" type="button" aria-haspopup="true" aria-expanded="false">MCP: нет ▼</button><div id="mcpMenu" class="mcp-menu hidden"><div id="mcpOptions"></div><div class="mcp-menu-actions"><button id="mcpSelectAll" class="btn small" type="button">Выбрать все</button><button id="mcpSelectNone" class="btn small" type="button">Снять выбор</button><button id="addMcpServer" class="btn small primary" type="button">＋ Добавить MCP</button></div></div></div><button id="mcpConnectionStatus" class="btn small" type="button" title="Подключить выбранные MCP">○ Не подключено</button></div>
+                                </div>
+                            </div>
+                        </details>
+
+                        <details id="localModelsSection" class="settings-group">
+                            <summary>Локальные LLM · LM Studio <span id="localModelsSummary" class="status"></span></summary>
+                            <div class="settings-group-body">
+                                <div class="settings-section-grid">
+                                    <div class="control"><label for="lmSettingsModel" title="Этот выбор относится только к параметрам загрузки и не меняет основную модель диалога">Настраиваемая модель</label><select id="lmSettingsModel"></select></div>
+                                    <div class="control"><label for="lmContextLength" title="Размер контекста нового экземпляра. Уже загруженная модель не перезагружается автоматически">Контекст при загрузке</label><input id="lmContextLength" type="number" min="512" max="1048576" step="512" value="8192"></div>
+                                    <div class="control"><label for="lmEvalBatchSize" title="Количество входных токенов, обрабатываемых за один batch">Eval batch size</label><input id="lmEvalBatchSize" type="number" min="1" max="8192" value="512"></div>
+                                    <div class="control"><label for="lmReasoningEffort">Рассуждения</label><select id="lmReasoningEffort"><option value="default">По умолчанию</option><option value="none">Выключены</option><option value="low" selected>Низкие</option></select></div>
+                                    <div class="control"><label for="lmMaxTokens">Максимум токенов ответа</label><input id="lmMaxTokens" type="number" min="64" max="32768" step="64" value="2048"></div>
+                                    <div class="control"><label for="lmTemperature">Temperature</label><input id="lmTemperature" type="number" min="0" max="2" step="0.1" value="0.2"></div>
+                                    <div class="control"><label for="lmTopP">Top P</label><input id="lmTopP" type="number" min="0.01" max="1" step="0.05" value="0.9"></div>
+                                    <div class="control"><label for="lmRepeatPenalty">Repeat penalty</label><input id="lmRepeatPenalty" type="number" min="1" max="2" step="0.05" value="1.1"></div>
+                                    <div class="control"><label for="lmLoopRepeatThreshold">Повторов до остановки</label><input id="lmLoopRepeatThreshold" type="number" min="3" max="20" value="5"></div>
+                                    <div class="checks">
+                                        <label title="Останавливать SSE-генерацию при повторяющихся фразах и периодических блоках"><input id="lmLoopDetection" type="checkbox" checked> Прерывать зацикливание</label>
+                                        <label title="Может снизить использование памяти и ускорить inference"><input id="lmFlashAttention" type="checkbox" checked> Flash Attention</label>
+                                        <label title="Если выключено, KV cache хранится в оперативной памяти"><input id="lmOffloadKvCache" type="checkbox" checked> KV cache в GPU</label>
+                                        <label title="Перезагружать модель перед скриптом, если фактический контекст отличается от требуемого"><input id="lmReloadOnMismatch" type="checkbox"> Перезагружать при другом контексте</label>
+                                    </div>
+                                </div>
+                                <div class="dialog-actions"><button id="refreshLocalModels" class="btn small" type="button">Обновить статус</button><span id="lmMemoryInfo" class="status">RAM: нет данных</span><span id="lmStudioStatus" class="status" aria-live="polite"></span></div>
+                                <div id="localModelList" class="local-model-list"></div>
+                            </div>
+                        </details>
+
+                        <details class="settings-group">
+                            <summary>База знаний и поиск</summary>
+                            <div class="settings-group-body">
+                                <div class="settings-section-grid">
+                                    <div class="control"><label for="ragKbId">База знаний · <a href="/rag.html" target="_blank">управление</a></label><select id="ragKbId"><option value="2d8d434c-229b-4424-9694-b2cf009389c8">POS2</option><option value="">Не подключена</option></select></div>
+                                    <div class="control"><label for="ragMode">RAG</label><select id="ragMode"><option value="off">Выключен</option><option value="automatic" selected>Автоматический retrieval</option><option value="tool">Инструмент rag_search</option></select></div>
+                                    <div class="control"><label for="ragSearchType">Поиск</label><select id="ragSearchType"><option value="hybrid">Гибрид</option><option value="vector">Vector</option><option value="bm25">BM25</option></select></div>
+                                    <div class="control"><label for="ragPreFilterTopK" title="Сколько лучших результатов первичного поиска передать фильтрам">topK до фильтрации</label><input id="ragPreFilterTopK" type="number" min="1" max="100" value="20"></div>
+                                    <div class="control"><label for="ragTopK" title="Сколько прошедших фильтры чанков добавить в контекст">topK после фильтрации</label><input id="ragTopK" type="number" min="1" max="20" value="10"></div>
+                                    <div class="control"><label for="ragMinScore">Мин. score</label><input id="ragMinScore" type="number" min="0" step="0.001" value="0.001"></div>
+                                    <div class="control"><label for="ragSufficiencyEnabled" title="После всех фильтров проверяет лучший нормализованный score. При пустой выдаче или значении ниже порога отвечает о недостаточности данных без вызова основной LLM">Отказ при недостаточности</label><select id="ragSufficiencyEnabled"><option value="false">Выключен</option><option value="true" selected>Включен</option></select></div>
+                                    <div class="control"><label for="ragSufficiencyThreshold" title="Порог от 0 до 1 для лучшего чанка итоговой выдачи. Используется нормализованная оценка, а не сырой RRF-score">Порог достаточности</label><input id="ragSufficiencyThreshold" type="number" min="0" max="1" step="0.01" value="0.6"></div>
+                                </div>
+                                <div class="settings-subgroup">
+                                    <h3 class="settings-subgroup-title">Состав контекста</h3>
+                                    <div class="settings-section-grid">
+                                        <div class="control"><label for="ragMaxTokens">Бюджет токенов</label><input id="ragMaxTokens" type="number" min="100" max="20000" step="100" value="5000"></div>
+                                        <div class="control"><label for="ragMaxPerDocument" title="Ограничение числа чанков из одного документа. 0 — без ограничения: удобно для базы из одного документа">Макс. чанков / документ</label><input id="ragMaxPerDocument" type="number" min="0" max="50" value="0"></div>
+                                        <div class="control"><label for="ragNeighborWindow" title="Сколько соседних чанков с каждой стороны добавить после фильтрации. 0 — не добавлять. Не изменяет основной topK">Соседние чанки ±N</label><input id="ragNeighborWindow" type="number" min="0" max="3" value="0"></div>
+                                        <div class="control"><label for="ragParentContext" title="Добавить все чанки того же раздела в пределах бюджета токенов. Подходит для инструкций, разделённых на несколько чанков">Родительский раздел</label><select id="ragParentContext"><option value="false">Не добавлять</option><option value="true" selected>Добавлять раздел</option></select></div>
+                                    </div>
+                                </div>
+                                <div class="settings-subgroup">
+                                    <h3 class="settings-subgroup-title">Фильтрация и переформулировка</h3>
+                                    <div class="settings-section-grid">
+                                        <div class="control"><label for="ragRewriteEnabled" title="Отдельный LLM-запрос формирует поисковую строку до vector/BM25-поиска; при ошибке используется исходный вопрос">Переформулировка запроса</label><select id="ragRewriteEnabled"><option value="false">Выключена</option><option value="true">Включена</option></select></div>
+                                        <div class="control"><label for="ragRewriteModel" title="Обязательна при включённой переформулировке; не совпадает автоматически с основной моделью">Модель переформулировки</label><select id="ragRewriteModel"><option value="">Не выбрана</option></select></div>
+                                        <div class="control"><label for="ragFilterMode" title="Фильтры применяются к расширенному пулу кандидатов до topK">Фильтр релевантности</label><select id="ragFilterMode"><option value="off">Выключен</option><option value="similarity">Similarity</option><option value="heuristic">Эвристика</option><option value="llm">LLM</option><option value="similarity_llm">Similarity + LLM</option><option value="heuristic_llm">Эвристика + LLM</option><option value="all">Все фильтры</option></select></div>
+                                        <div class="control"><label for="ragSimilarityThreshold" title="Минимальная cosine similarity; для BM25 используется отдельный порог">Мин. similarity</label><input id="ragSimilarityThreshold" type="number" min="0" max="1" step="0.01" value="0.4"></div>
+                                        <div class="control"><label for="ragBm25Threshold" title="Минимальный исходный BM25 score при поиске только BM25">Мин. BM25</label><input id="ragBm25Threshold" type="number" min="0" step="0.1" value="0"></div>
+                                        <div class="control"><label for="ragHeuristicThreshold" title="Максимум из семантической, лексической и взвешенной терминной оценки">Мин. эвристика</label><input id="ragHeuristicThreshold" type="number" min="0" max="1" step="0.01" value="0.4"></div>
+                                        <div class="control"><label for="ragRelevanceModel" title="Обязательна для режимов с LLM; основная модель не используется">Модель фильтра</label><select id="ragRelevanceModel"><option value="">Не выбрана</option></select></div>
+                                        <div class="control"><label for="ragLlmThreshold" title="Минимальная confidence модели фильтра">Мин. уверенность LLM</label><input id="ragLlmThreshold" type="number" min="0" max="1" step="0.01" value="0.6"></div>
+                                        <div class="control"><label for="ragFilterCandidates" title="Сколько лучших кандидатов проверять и передавать LLM">Кандидатов на фильтр</label><input id="ragFilterCandidates" type="number" min="1" max="30" value="10"></div>
+                                        <div class="control"><label for="ragRelevanceOnError" title="Поведение при недоступности или некорректном ответе LLM-фильтра">Ошибка LLM-фильтра</label><select id="ragRelevanceOnError"><option value="original">Использовать исходную выдачу</option><option value="empty">Отвечать без RAG-контекста</option></select></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
+
                         <div class="settings-actions">
                             <button id="checkGitHubMcp" class="btn" type="button" title="Запустить официальный GitHub MCP Server в Docker и проверить протокол stdio">GitHub MCP · stdio</button>
                             <button id="openScheduler" class="btn" type="button">Планировщик <span id="scheduleCount" class="chip">0</span></button>
@@ -367,6 +446,7 @@
                         </div>
                     </div>
                 </fieldset>
+                <div id="modelOperationBar" class="model-operation-bar hidden" role="status" aria-live="polite"><span id="modelOperationText" class="model-operation-text"></span><button id="cancelModelOperation" class="btn small danger" type="button">Отменить загрузку</button></div>
             </section>
 
             <section class="panel chat-panel" aria-label="Диалог">
@@ -538,6 +618,7 @@
     let paused = false;
     let scriptActive = false;
     let abortRequested = false;
+    let activeChatController = null;
     let scriptPauseRequested = false;
     let scriptPauseResume = null;
     let currentMemory = {};
@@ -547,6 +628,7 @@
     let scriptData = null;
     let scriptDialogIds = [];
     let lastScriptResults = [];
+    let lastScriptBenchmark = null;
     let dialogStats = emptyDialogStats();
     const pendingDecisions = new Map();
 
@@ -690,7 +772,18 @@
         chatEl.querySelector('.empty')?.remove();
         const el = document.createElement('div');
         el.className = 'msg ' + kind;
-        el.textContent = text;
+        text = String(text || '');
+        if (kind === 'user' && text.length > 1200) {
+            el.textContent = text.slice(0, 700).trimEnd() + '…';
+            const details = document.createElement('details'); details.className = 'long-message';
+            const summary = document.createElement('summary');
+            summary.textContent = 'Показать полностью · ' + text.length.toLocaleString('ru-RU') + ' символов';
+            const full = document.createElement('pre'); full.textContent = text;
+            details.append(summary, full);
+            details.addEventListener('toggle', () => summary.textContent = (details.open ? 'Скрыть' : 'Показать полностью')
+                + ' · ' + text.length.toLocaleString('ru-RU') + ' символов');
+            el.appendChild(details);
+        } else el.textContent = text;
         chatEl.appendChild(el); scrollChat(); return el;
     }
     function addEventBlock(title, payload) {
@@ -834,18 +927,28 @@
         const el = document.createElement('details'); el.className = 'event-block llm-call'; el.dataset.kind = log.kind || '';
         el.innerHTML = '<summary>' + escapeHtml(title) + '</summary><div class="llm-body"></div>';
         const body = el.querySelector('.llm-body');
-        if (log.kind !== 'chat' && log.reasoning) {
-            const reasoning = document.createElement('details'); reasoning.className = 'llm-details llm-reasoning';
-            reasoning.innerHTML = '<summary>🧠 Размышления · ' + log.reasoning.length + ' симв.</summary><pre>' + escapeHtml(log.reasoning) + '</pre>';
-            body.appendChild(reasoning);
-        }
-        if (log.kind === 'planning') {
-            const details = document.createElement('details'); details.className = 'llm-details';
-            details.innerHTML = '<summary>Технические подробности</summary><div class="llm-tech-body"></div>';
-            appendLlmDataBlocks(details.querySelector('.llm-tech-body'), log); body.appendChild(details);
-        } else {
-            appendLlmDataBlocks(body, log);
-        }
+        el.addEventListener('toggle', () => {
+            if (!el.open || el.dataset.rendered === 'true') return;
+            el.dataset.rendered = 'true';
+            if (log.kind !== 'chat' && log.reasoning) {
+                const reasoning = document.createElement('details'); reasoning.className = 'llm-details llm-reasoning';
+                reasoning.innerHTML = '<summary>🧠 Размышления · ' + log.reasoning.length + ' симв.</summary><pre>' + escapeHtml(log.reasoning) + '</pre>';
+                body.appendChild(reasoning);
+            }
+            if (log.kind === 'planning') {
+                const details = document.createElement('details'); details.className = 'llm-details';
+                details.innerHTML = '<summary>Технические подробности</summary><div class="llm-tech-body"></div>';
+                details.addEventListener('toggle', () => {
+                    if (details.open && !details.dataset.rendered) {
+                        details.dataset.rendered = 'true';
+                        appendLlmDataBlocks(details.querySelector('.llm-tech-body'), log);
+                    }
+                });
+                body.appendChild(details);
+            } else {
+                appendLlmDataBlocks(body, log);
+            }
+        });
         chatEl.appendChild(el); scrollChat(); return el;
     }
     function planStepHtml(s) {
@@ -909,6 +1012,204 @@
     let mcpServers = [];
     let selectedMcpServerIds = new Set();
     let ragKnowledgeBases = [];
+    let modelDefinitions = [];
+    let lastResponseSpeed = null;
+    let lmStudioModels = [];
+    let lmStudioMemory = null;
+    const activeModelOperations = new Map();
+    const lmLoadDefaults = {contextLength:8192, evalBatchSize:512, flashAttention:true, offloadKvCacheToGpu:true, reloadOnMismatch:false,
+        reasoningEffort:'low', maxTokens:2048, temperature:0.2, topP:0.9, repeatPenalty:1.1, loopDetection:true, loopRepeatThreshold:5};
+    const lmGenerationFieldIds = ['lmReasoningEffort','lmMaxTokens','lmTemperature','lmTopP','lmRepeatPenalty','lmLoopDetection','lmLoopRepeatThreshold'];
+    let lmSettingsModelId = '';
+
+    function loadConfigFor(modelId, overrides = null) {
+        if (overrides) return {...lmLoadDefaults, ...overrides};
+        const model = lmStudioModels.find(item => item.id === modelId);
+        return {...lmLoadDefaults, ...(model?.loadConfig || {})};
+    }
+    function renderLoadConfig(preferredModelId = null) {
+        const locals = modelDefinitions.filter(model => model.local);
+        const preferred = preferredModelId || lmSettingsModelId;
+        const selected = locals.some(model => model.id === preferred) ? preferred
+            : locals.some(model => model.id === $('mainModel').value) ? $('mainModel').value : locals[0]?.id || '';
+        lmSettingsModelId = selected;
+        $('lmSettingsModel').innerHTML = locals.map(model => '<option value="' + escapeHtml(model.id) + '">' + escapeHtml(model.id + ' — ' + model.model) + '</option>').join('');
+        $('lmSettingsModel').value = selected;
+        const config = loadConfigFor(selected);
+        $('lmContextLength').value = config.contextLength;
+        $('lmEvalBatchSize').value = config.evalBatchSize;
+        $('lmFlashAttention').checked = config.flashAttention;
+        $('lmOffloadKvCache').checked = config.offloadKvCacheToGpu;
+        $('lmReloadOnMismatch').checked = config.reloadOnMismatch;
+        $('lmReasoningEffort').value = config.reasoningEffort;
+        $('lmMaxTokens').value = config.maxTokens;
+        $('lmTemperature').value = config.temperature;
+        $('lmTopP').value = config.topP;
+        $('lmRepeatPenalty').value = config.repeatPenalty;
+        $('lmLoopDetection').checked = config.loopDetection;
+        $('lmLoopRepeatThreshold').value = config.loopRepeatThreshold;
+        $('lmLoopRepeatThreshold').disabled = !selected || !config.loopDetection;
+        for (const id of ['lmSettingsModel','lmContextLength','lmEvalBatchSize','lmFlashAttention','lmOffloadKvCache','lmReloadOnMismatch',...lmGenerationFieldIds.filter(id => id !== 'lmLoopRepeatThreshold')]) $(id).disabled = !selected;
+    }
+    async function saveLoadConfig() {
+        const modelId = $('lmSettingsModel').value;
+        if (!modelId) return false;
+        const config = {modelId, contextLength:Number($('lmContextLength').value), evalBatchSize:Number($('lmEvalBatchSize').value),
+            flashAttention:$('lmFlashAttention').checked, offloadKvCacheToGpu:$('lmOffloadKvCache').checked,
+            reloadOnMismatch:$('lmReloadOnMismatch').checked, reasoningEffort:$('lmReasoningEffort').value,
+            maxTokens:Number($('lmMaxTokens').value), temperature:Number($('lmTemperature').value), topP:Number($('lmTopP').value),
+            repeatPenalty:Number($('lmRepeatPenalty').value), loopDetection:$('lmLoopDetection').checked,
+            loopRepeatThreshold:Number($('lmLoopRepeatThreshold').value)};
+        try {
+            const response = await fetch('/api/lm-studio/config', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(config)});
+            const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось сохранить параметры модели.');
+            const model = lmStudioModels.find(item => item.id === modelId); if (model) model.loadConfig = data.loadConfig;
+            setStatus('Параметры загрузки ' + modelId + ' сохранены на сервере.');
+            logAction('lm_studio_load_settings_changed', {modelId, ...data.loadConfig});
+            return true;
+        } catch (error) { setStatus(error.message, true); return false; }
+    }
+    function formatBytes(value) {
+        if (!Number.isFinite(value) || value <= 0) return '—';
+        const units = ['Б','КБ','МБ','ГБ','ТБ']; let index = 0; let size = value;
+        while (size >= 1024 && index < units.length - 1) { size /= 1024; index++; }
+        return size.toFixed(index < 2 ? 0 : 1) + ' ' + units[index];
+    }
+    function formatDuration(ms) {
+        const seconds = Math.max(0, Number(ms || 0) / 1000);
+        return seconds < 60 ? seconds.toFixed(1).replace('.', ',') + ' с' : Math.floor(seconds / 60) + ' мин ' + Math.round(seconds % 60) + ' с';
+    }
+    function renderLmMemory() {
+        if (!lmStudioMemory) { $('lmMemoryInfo').textContent = 'RAM: нет данных'; return; }
+        const system = Number.isFinite(lmStudioMemory.usedBytes) ? 'система ' + formatBytes(lmStudioMemory.usedBytes) + ' / ' + formatBytes(lmStudioMemory.totalBytes) : '';
+        const studio = lmStudioMemory.lmStudioRssBytes > 0 ? 'LM Studio ' + formatBytes(lmStudioMemory.lmStudioRssBytes) : 'RAM процессов недоступна';
+        $('lmMemoryInfo').textContent = 'RAM: ' + [system, studio].filter(Boolean).join(' · ');
+        $('lmMemoryInfo').title = 'Память процессов показывается суммарно для LM Studio, а не для отдельной модели.';
+    }
+    function localModelMeta(model) {
+        const parts = [model.model, model.state === 'loaded' ? 'загружена' : 'не загружена'];
+        if (model.quantization) parts.push(model.quantization);
+        if (model.loadedContextLength) parts.push('контекст ' + Number(model.loadedContextLength).toLocaleString('ru-RU'));
+        if (model.maxContextLength) parts.push('максимум ' + Number(model.maxContextLength).toLocaleString('ru-RU'));
+        if (model.sizeBytes) parts.push('файл ' + formatBytes(model.sizeBytes));
+        if (model.loadConfig?.contextLength) parts.push('при загрузке ' + Number(model.loadConfig.contextLength).toLocaleString('ru-RU'));
+        const operation = [...activeModelOperations.values()].find(item => item.modelId === model.id);
+        if (operation) parts.push(operation.status === 'cancelling' ? 'отмена…' : operation.type === 'load' ? 'загрузка…' : 'выгрузка…');
+        return parts.join(' · ');
+    }
+    function renderLocalModels() {
+        const root = $('localModelList'); root.innerHTML = '';
+        for (const model of lmStudioModels) {
+            const row = document.createElement('div'); row.className = 'local-model-row';
+            const info = document.createElement('div');
+            info.innerHTML = '<div class="local-model-name">' + escapeHtml(model.id) + '</div><div class="local-model-meta">' + escapeHtml(localModelMeta(model)) + '</div>';
+            const memory = document.createElement('span'); memory.className = 'status';
+            memory.textContent = model.state === 'loaded' ? (lmStudioMemory?.lmStudioRssBytes > 0 ? 'RAM ' + formatBytes(lmStudioMemory.lmStudioRssBytes) : 'RAM —') : '';
+            memory.title = 'Суммарная RAM всех процессов LM Studio';
+            const actions = document.createElement('div'); actions.className = 'local-model-actions';
+            const configure = document.createElement('button'); configure.type = 'button'; configure.className = 'btn small'; configure.textContent = 'Настроить';
+            configure.disabled = busy; configure.onclick = () => { renderLoadConfig(model.id); $('lmContextLength').focus(); };
+            const load = document.createElement('button'); load.type = 'button'; load.className = 'btn small primary'; load.textContent = 'Загрузить';
+            load.disabled = busy || model.state === 'loaded' || activeModelOperations.has(model.id);
+            load.onclick = () => manageLocalModel('load', model.id).catch(showModelOperationError);
+            const unload = document.createElement('button'); unload.type = 'button'; unload.className = 'btn small'; unload.textContent = 'Выгрузить';
+            unload.disabled = busy || model.state !== 'loaded' || activeModelOperations.has(model.id);
+            unload.onclick = () => manageLocalModel('unload', model.id).catch(showModelOperationError);
+            actions.append(configure, load, unload); row.append(info, memory, actions); root.append(row);
+        }
+        const loaded = lmStudioModels.filter(model => model.state === 'loaded').length;
+        $('localModelsSummary').textContent = lmStudioModels.length ? ' · загружено ' + loaded + '/' + lmStudioModels.length : '';
+        renderLmMemory();
+    }
+    function updateModelOperationBar() {
+        const operations = [...activeModelOperations.values()];
+        $('modelOperationBar').classList.toggle('hidden', !operations.length);
+        $('cancelModelOperation').classList.toggle('hidden', !operations.some(operation => operation.type === 'load'));
+        if (!operations.length) return;
+        const operation = operations[0];
+        const elapsed = Date.now() - Number(operation.startedEpochMs || Date.now());
+        const action = operation.type === 'load' ? 'Загрузка' : 'Выгрузка';
+        $('modelOperationText').textContent = action + ' ' + operation.modelId + ' · ' + (operation.message || 'выполняется…') + ' · ' + formatDuration(elapsed);
+        $('typingText').textContent = $('modelOperationText').textContent;
+    }
+    async function pollModelOperation(operation) {
+        let failures = 0;
+        while (['queued','loading','unloading','cancelling'].includes(operation.status)) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            try {
+                const response = await fetch('/api/lm-studio/operations?id=' + encodeURIComponent(operation.operationId));
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Не удалось получить статус операции.');
+                Object.assign(operation, data); failures = 0; updateModelOperationBar();
+            } catch (error) {
+                if (++failures >= 10) throw new Error('Потеряна связь с сервером во время операции LM Studio: ' + error.message);
+            }
+        }
+        return operation;
+    }
+    async function runModelOperation(action, modelId, config = null, source = 'user') {
+        const operationId = crypto.randomUUID();
+        const payload = {operationId, modelId, source, ...(config || {})};
+        const response = await fetch('/api/lm-studio/' + action, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+        const operation = await response.json();
+        if (!response.ok) throw new Error(operation.error || 'Операция LM Studio не запущена.');
+        activeModelOperations.set(modelId, operation);
+        setBusy(true, scriptActive); updateModelOperationBar(); renderLocalModels();
+        logAction('lm_studio_' + action + '_requested', {operationId, modelId, config});
+        try {
+            const result = await pollModelOperation(operation);
+            if (result.status === 'error') throw new Error(result.error || 'Ошибка LM Studio.');
+            const message = result.status === 'cancelled' ? 'Загрузка отменена.' : (result.message || 'Операция завершена.') + ' · ' + formatDuration(result.durationMs);
+            setStatus(message, result.status === 'cancelled');
+            logAction('lm_studio_' + action + '_finished', result);
+            return result;
+        } finally {
+            activeModelOperations.delete(modelId);
+            await refreshLmStudioStatus(true).catch(() => {});
+            if (!activeModelOperations.size) setBusy(scriptActive, scriptActive);
+            updateModelOperationBar(); renderLocalModels();
+        }
+    }
+    async function manageLocalModel(action, modelId) {
+        const model = lmStudioModels.find(item => item.id === modelId);
+        if (action === 'load' && modelId === $('lmSettingsModel').value) {
+            const saved = await saveLoadConfig();
+            if (!saved) throw new Error('Параметры не сохранены. Загрузка отменена.');
+        }
+        const config = action === 'load' ? loadConfigFor(modelId) : {instanceId:model?.loadedInstances?.[0]?.id || ''};
+        return runModelOperation(action, modelId, config);
+    }
+    function showModelOperationError(error) {
+        setStatus(error.message, true); addMessage('LM Studio: ' + error.message, 'error');
+        logAction('lm_studio_operation_failed', {error:error.message});
+    }
+    async function refreshLmStudioStatus(silent = false) {
+        if (!modelDefinitions.some(model => model.local)) { lmStudioModels = []; renderLocalModels(); return; }
+        try {
+            const response = await fetch('/api/lm-studio/status'); const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'LM Studio недоступна.');
+            lmStudioModels = data.models || []; lmStudioMemory = data.memory || null;
+            for (const local of lmStudioModels) {
+                const index = modelDefinitions.findIndex(model => model.id === local.id);
+                if (index >= 0) modelDefinitions[index] = {...modelDefinitions[index], ...local};
+            }
+            $('lmStudioStatus').textContent = ''; $('lmStudioStatus').classList.remove('error');
+            renderLocalModels(); renderModelRuntimeInfo();
+        } catch (error) {
+            $('lmStudioStatus').textContent = error.message; $('lmStudioStatus').classList.add('error');
+            if (!silent) throw error;
+        }
+    }
+    function renderModelRuntimeInfo() {
+        const model = modelDefinitions.find(item => item.id === $('mainModel').value);
+        if (!model?.local) { $('modelRuntimeInfo').textContent = ''; return; }
+        const parts = ['LM Studio'];
+        if (model.state) parts.push(model.state === 'loaded' ? 'загружена' : 'не загружена');
+        if (model.quantization) parts.push(model.quantization);
+        if (Number.isFinite(model.loadedContextLength) && model.loadedContextLength > 0) parts.push('контекст ' + model.loadedContextLength.toLocaleString('ru-RU'));
+        if (Number.isFinite(lastResponseSpeed)) parts.push('последний ответ ' + lastResponseSpeed.toFixed(1) + ' ток./с');
+        $('modelRuntimeInfo').textContent = parts.join(' · ');
+    }
     function relevancePayload() {
         return {filterMode:$('ragFilterMode').value,
             similarityThreshold:Number($('ragSimilarityThreshold').value), bm25Threshold:Number($('ragBm25Threshold').value),
@@ -918,8 +1219,8 @@
             rewriteEnabled:$('ragRewriteEnabled').value === 'true', rewriteModel:$('ragRewriteModel').value};
     }
     function applyRelevanceSettings(settings = {}) {
-        const defaults = {filterMode:'off', similarityThreshold:0.4, bm25Threshold:0, heuristicThreshold:0.4,
-            llmThreshold:0.6, relevanceModel:'', filterCandidates:10, relevanceOnError:'original', rewriteEnabled:false, rewriteModel:''};
+        const defaults = {filterMode:'similarity_llm', similarityThreshold:0.4, bm25Threshold:0, heuristicThreshold:0.4,
+            llmThreshold:0.6, relevanceModel:'kimi', filterCandidates:10, relevanceOnError:'original', rewriteEnabled:true, rewriteModel:'kimi'};
         const values = {...defaults, ...settings};
         const mapping = {filterMode:'ragFilterMode', similarityThreshold:'ragSimilarityThreshold', bm25Threshold:'ragBm25Threshold',
             heuristicThreshold:'ragHeuristicThreshold', llmThreshold:'ragLlmThreshold', relevanceModel:'ragRelevanceModel',
@@ -933,14 +1234,39 @@
     async function saveRelevanceSettings() {
         saveSettings();
         const kbId = $('ragKbId').value;
-        if (!kbId) return;
+        if (!kbId) return true;
         try {
             const response = await fetch('/api/rag/knowledge-bases/' + encodeURIComponent(kbId) + '/relevance',
                 {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(relevancePayload())});
             const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось сохранить фильтр');
             const kb = ragKnowledgeBases.find(x => x.id === kbId); if (kb) kb.relevance = data.relevance;
             setStatus('Настройки релевантности сохранены для базы «' + (data.name || kbId) + '».');
-        } catch (error) { setStatus(error.message, true); }
+            return true;
+        } catch (error) { setStatus(error.message, true); return false; }
+    }
+    const settingsPresets = {
+        quality: {windowSize:5, summaryEvery:10, stickyFacts:true, ragPreFilterTopK:20, ragTopK:10,
+            ragMinScore:0.001, ragSufficiencyEnabled:'true', ragSufficiencyThreshold:0.6, ragMaxTokens:5000,
+            ragNeighborWindow:0, ragParentContext:'true', ragFilterMode:'similarity_llm', ragSimilarityThreshold:0.4,
+            ragLlmThreshold:0.6, ragFilterCandidates:10, ragRewriteEnabled:'true'},
+        balanced: {windowSize:5, summaryEvery:10, stickyFacts:true, ragPreFilterTopK:15, ragTopK:6,
+            ragMinScore:0.001, ragSufficiencyEnabled:'true', ragSufficiencyThreshold:0.6, ragMaxTokens:3500,
+            ragNeighborWindow:0, ragParentContext:'true', ragFilterMode:'similarity_llm', ragSimilarityThreshold:0.4,
+            ragLlmThreshold:0.6, ragFilterCandidates:10, ragRewriteEnabled:'true'},
+        speed: {windowSize:5, summaryEvery:10, stickyFacts:false, ragPreFilterTopK:15, ragTopK:5,
+            ragMinScore:0.001, ragSufficiencyEnabled:'true', ragSufficiencyThreshold:0.6, ragMaxTokens:3000,
+            ragNeighborWindow:1, ragParentContext:'false', ragFilterMode:'similarity', ragSimilarityThreshold:0.4,
+            ragLlmThreshold:0.6, ragFilterCandidates:10, ragRewriteEnabled:'true'}
+    };
+    async function applySettingsPreset() {
+        const name = $('settingsPreset').value;
+        const preset = settingsPresets[name];
+        if (!preset) return;
+        for (const [id,value] of Object.entries(preset)) {
+            if ($(id).type === 'checkbox') $(id).checked = value; else $(id).value = value;
+        }
+        updateCompressionUi();
+        if (await saveRelevanceSettings()) setStatus('Пресет «' + $('settingsPreset').selectedOptions[0].textContent + '» применён и сохранён.');
     }
     function settingsPayload(overrides = {}) {
         const mode = overrides.compression || $('compression').value;
@@ -1001,15 +1327,16 @@
     }
     function setBusy(value, chatRunning = false) {
         busy = value;
-        $('settingsFieldset').disabled = value;
+        const locked = value || activeModelOperations.size > 0;
+        $('settingsFieldset').disabled = locked;
         for (const id of ['input','send','scriptFile','runScript','analyzeDialog','analyzeScript','newTask','resetAll']) {
-            const canInterrupt = value && chatRunning && !scriptActive && (id === 'input' || id === 'send');
-            $(id).disabled = (value && !canInterrupt) || (id === 'runScript' && !scriptData) || (id === 'analyzeScript' && !scriptDialogIds.length);
+            const canInterrupt = value && chatRunning && !scriptActive && !activeModelOperations.size && (id === 'input' || id === 'send');
+            $(id).disabled = (locked && !canInterrupt) || (id === 'runScript' && !scriptData) || (id === 'analyzeScript' && !scriptDialogIds.length);
         }
-        $('pauseBtn').classList.toggle('hidden', !(value && chatRunning && sessionId));
-        $('abortBtn').classList.toggle('hidden', !(value && chatRunning && sessionId));
-        $('typing').classList.toggle('hidden', !value);
-        if (!value) { paused = false; $('pauseBtn').textContent = 'Пауза'; $('typingText').textContent = 'Агент работает…'; }
+        $('pauseBtn').classList.toggle('hidden', !(value && chatRunning && sessionId && !activeModelOperations.size));
+        $('abortBtn').classList.toggle('hidden', !(value && chatRunning && sessionId && !activeModelOperations.size));
+        $('typing').classList.toggle('hidden', !locked);
+        if (!value && !activeModelOperations.size) { paused = false; $('pauseBtn').textContent = 'Пауза'; $('typingText').textContent = 'Агент работает…'; }
         updateCompressionUi();
     }
 
@@ -1032,6 +1359,8 @@
         let reasoningEl = null;
         let reasoningChars = 0;
         let doneData = null;
+        const llmCalls = [];
+        const turnErrors = [];
         const closeReasoning = () => {
             if (!reasoningEl) return;
             reasoningEl.open = false;
@@ -1040,8 +1369,10 @@
                 reasoningEl = null;
             }
         };
+        const chatController = new AbortController();
+        activeChatController = chatController;
         try {
-            const response = await fetch('/api/v2/agent/chat', {method:'POST', headers:{'Content-Type':'application/json'},
+            const response = await fetch('/api/v2/agent/chat', {method:'POST', headers:{'Content-Type':'application/json'}, signal:chatController.signal,
                 body:JSON.stringify({...settingsPayload(overrides), message:text, sessionId:overrides.sessionId || sessionId || '', profileId:overrides.profileId || $('profileSelect').value})});
             if (!response.ok || !response.body) {
                 const err = await response.text(); throw new Error(err || ('HTTP ' + response.status));
@@ -1063,6 +1394,13 @@
                             $('pauseBtn').classList.remove('hidden');
                             $('abortBtn').classList.remove('hidden');
                         }
+                    }
+                    else if (event === 'response_start') {
+                        answerText = '';
+                        if (answerEl) answerEl.remove();
+                        answerEl = null;
+                        if (pendingToolEl) pendingToolEl.remove();
+                        pendingToolEl = null;
                     }
                     else if (event === 'token') {
                         answerText += data.text || '';
@@ -1108,6 +1446,11 @@
                         scrollChat();
                     } else if (event === 'planning') $('typingText').textContent = 'Составление плана…';
                     else if (event === 'llm_call') {
+                        llmCalls.push(data);
+                        if (data.kind === 'chat' && data.durationMs > 0 && data.usage?.completionTokens > 0) {
+                            lastResponseSpeed = data.usage.completionTokens * 1000 / data.durationMs;
+                            renderModelRuntimeInfo();
+                        }
                         try {
                             const log = await loadLlmCall(data.id);
                             if (log) renderLlmCall(log);
@@ -1154,6 +1497,14 @@
                                 contextEstimatedTokens:data.contextEstimatedTokens, expansionSkippedByBudget:data.expansionSkippedByBudget});
                     }
                     else if (event === 'note') addMessage(data.text, 'note');
+                    else if (event === 'loop_recovery') {
+                        answerText = '';
+                        if (answerEl) answerEl.remove();
+                        answerEl = null;
+                        if (pendingToolEl) pendingToolEl.remove();
+                        pendingToolEl = null;
+                        $('typingText').textContent = 'Повторяем без зацикленного рассуждения…';
+                    }
                     else if (event === 'reply_error') {
                         if (pendingToolEl) pendingToolEl.remove();
                         pendingToolEl = null;
@@ -1169,14 +1520,21 @@
                             renderRagEvidence(answerEl, data.sources, data.citations);
                         }
                     }
-                    else if (event === 'error') { setStatus(data.error, true); addMessage(data.error, 'error'); }
+                    else if (event === 'error') { turnErrors.push(data.error || 'Ошибка запроса'); setStatus(data.error, true); addMessage(data.error, 'error'); }
                     else if (event === 'done') { doneData = data; closeReasoning(); finishToolGroup(toolGroup); renderTurn(data, answerEl); }
                 }
             }
-            return {done:doneData, memory:currentMemory, sessionId};
+            return {done:doneData, memory:currentMemory, sessionId, llmCalls, errors:turnErrors};
         } catch (e) {
-            setStatus(e.message, true); addMessage('Ошибка запроса: ' + e.message, 'error'); return null;
+            if (e.name === 'AbortError' || abortRequested) {
+                setStatus('Выполнение прервано пользователем.');
+            } else {
+                turnErrors.push(e.message);
+                setStatus(e.message, true); addMessage('Ошибка запроса: ' + e.message, 'error');
+            }
+            return {done:null, memory:currentMemory, sessionId, llmCalls, errors:turnErrors};
         } finally {
+            if (activeChatController === chatController) activeChatController = null;
             closeReasoning(); finishToolGroup(toolGroup);
             if (!scriptActive && turnSerial === activeTurnSerial) {
                 setBusy(false); await Promise.all([refreshMemory(), refreshLlmLog(), refreshMcpLog(), refreshActionLog()]);
@@ -1265,6 +1623,14 @@
 
     async function control(action) {
         if (!sessionId) return;
+        if (action === 'abort') {
+            abortRequested = true;
+            scriptPauseRequested = false;
+            if (activeChatController) activeChatController.abort();
+            releaseScriptPause();
+            setStatus('Выполнение прервано пользователем.');
+            setBusy(false);
+        }
         const response = await fetch('/api/v2/agent/control', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sessionId, action})});
         if (!response.ok) { setStatus(await response.text(), true); return; }
         if (action === 'pause') {
@@ -1277,10 +1643,6 @@
             paused = false;
             $('pauseBtn').textContent = 'Пауза';
             $('typingText').textContent = 'Агент работает…';
-            releaseScriptPause();
-        } else if (action === 'abort') {
-            abortRequested = true;
-            scriptPauseRequested = false;
             releaseScriptPause();
         }
     }
@@ -1742,10 +2104,27 @@
         const query = sessionId ? '?dialog=' + encodeURIComponent(sessionId) : '';
         const response = await fetch('/api/v2/agent/llmlog' + query); if (!response.ok) return;
         const data = await response.json(); const items = (data.items || []).filter(item => item.kind !== 'mcp');
-        $('llmLog').innerHTML = items.length ? items.map(item => {
-            const reasoning = item.reasoning ? '\n\nREASONING\n' + escapeHtml(item.reasoning) : '';
-            return '<details class="log-item"><summary>#' + item.id + ' · ' + escapeHtml(item.kind) + ' · ' + escapeHtml(item.createdAt) + '</summary><pre>REQUEST\n' + escapeHtml(JSON.stringify(item.request, null, 2)) + reasoning + '\n\nRESPONSE\n' + escapeHtml(item.response) + '\n\nLAYERS\n' + escapeHtml(JSON.stringify(item.layers, null, 2)) + '\n\nUSAGE\n' + escapeHtml(JSON.stringify(item.usage, null, 2)) + '</pre></details>';
-        }).join('') : '<span class="status">Запросов пока нет.</span>';
+        const container = $('llmLog'); container.replaceChildren();
+        if (!items.length) { container.innerHTML = '<span class="status">Запросов пока нет.</span>'; return; }
+        const fragment = document.createDocumentFragment();
+        for (const item of items) {
+            const details = document.createElement('details'); details.className = 'log-item';
+            const summary = document.createElement('summary');
+            summary.textContent = '#' + item.id + ' · ' + item.kind + ' · ' + item.createdAt;
+            details.appendChild(summary);
+            details.addEventListener('toggle', () => {
+                if (!details.open || details.dataset.rendered) return;
+                details.dataset.rendered = 'true';
+                const pre = document.createElement('pre');
+                pre.textContent = 'REQUEST\n' + JSON.stringify(item.request, null, 2)
+                    + (item.reasoning ? '\n\nREASONING\n' + item.reasoning : '')
+                    + '\n\nRESPONSE\n' + item.response + '\n\nLAYERS\n' + JSON.stringify(item.layers, null, 2)
+                    + '\n\nUSAGE\n' + JSON.stringify(item.usage, null, 2);
+                details.appendChild(pre);
+            });
+            fragment.appendChild(details);
+        }
+        container.appendChild(fragment);
     }
     async function refreshMcpLog() {
         const query = sessionId ? '?dialog=' + encodeURIComponent(sessionId) : '';
@@ -1843,6 +2222,9 @@
             }
             else if (entry.kind === 'llmref') {
                 const log = logsById.get(p.logId);
+                if (log?.kind === 'chat' && log.durationMs > 0 && log.usage?.completionTokens > 0) {
+                    lastResponseSpeed = log.usage.completionTokens * 1000 / log.durationMs;
+                }
                 if (log?.kind === 'chat' && log.reasoning) {
                     const reasoningEl = addEventBlock('🧠 Размышления · ' + log.reasoning.length + ' симв.', log.reasoning);
                     reasoningEl.classList.add('reasoning-block'); reasoningEl.open = false;
@@ -1864,49 +2246,206 @@
             addUserChoice({question:waiting.pendingQuestion, options:waiting.pendingOptions, allowCustom:waiting.pendingAllowCustom !== false});
         }
         renderDialogStats();
-        await Promise.all([refreshLlmLog(), refreshMcpLog(), refreshActionLog()]);
+        Promise.all([refreshLlmLog(), refreshMcpLog(), refreshActionLog()]).catch(() => {});
+    }
+
+    function isLocalBenchmark() {
+        return scriptData?.evaluation?.type === 'local_benchmark_v1';
+    }
+    function expandedScriptDialogs() {
+        if (!isLocalBenchmark()) return scriptData.dialogs || [];
+        const contexts = scriptData.evaluation.contextSweep || [4096, 8192, 16384, 32768];
+        const expanded = [];
+        for (const source of scriptData.dialogs || []) {
+            contexts.forEach((context, contextIndex) => {
+                const dialog = JSON.parse(JSON.stringify(source));
+                dialog.name = source.name + ' · контекст ' + context;
+                dialog.settings.modelLoad = {...(source.settings.modelLoad || {}), contextLength:context, reloadOnMismatch:true};
+                dialog.benchmarkMeta = {model:source.settings.model, requestedContext:context,
+                    coldStart:contextIndex === 0 && scriptData.evaluation.unloadBeforeFirst !== false};
+                dialog.messages = (source.messages || []).map(message => {
+                    if (typeof message === 'string') return {label:'Запрос', text:message};
+                    return {label:message.label || 'Запрос',
+                        text:String(message.text || '').replace('{{longText}}', String(message.repeatUnit || '').repeat(Number(message.repeat || 1)))};
+                });
+                expanded.push(dialog);
+            });
+        }
+        return expanded;
+    }
+    async function prepareScriptModels(singleDialog = null) {
+        const required = new Map();
+        const sourceDialogs = singleDialog ? [singleDialog] : (scriptData.dialogs || []);
+        for (const dialog of sourceDialogs) {
+            const settings = {...settingsPayload(), ...(dialog.settings || {})};
+            const relevance = settings.relevance || {};
+            const load = settings.modelLoad || null;
+            if (settings.model) required.set(settings.model, loadConfigFor(settings.model, load));
+            if (relevance.rewriteEnabled && relevance.rewriteModel && !required.has(relevance.rewriteModel)) {
+                required.set(relevance.rewriteModel, loadConfigFor(relevance.rewriteModel));
+            }
+            if (String(relevance.filterMode || '').includes('llm') && relevance.relevanceModel && !required.has(relevance.relevanceModel)) {
+                required.set(relevance.relevanceModel, loadConfigFor(relevance.relevanceModel));
+            }
+        }
+        const localRequired = [...required.entries()].filter(([modelId]) => modelDefinitions.find(model => model.id === modelId)?.local);
+        if (!localRequired.length) return {loads:[]};
+        await refreshLmStudioStatus(true);
+        const results = {loads:[], model:'', actualContext:0};
+        if (singleDialog && scriptData.evaluation?.unloadOtherModels === true) {
+            const requiredIds = new Set(localRequired.map(([modelId]) => modelId));
+            for (const other of lmStudioModels.filter(model => model.state === 'loaded' && !requiredIds.has(model.id))) {
+                results.loads.push({action:'unload_other', ...(await runModelOperation('unload', other.id,
+                    {instanceId:other.loadedInstances?.[0]?.id || ''}, 'script'))});
+            }
+            await refreshLmStudioStatus(true);
+        }
+        let index = 0;
+        for (const [modelId, config] of localRequired) {
+            index++;
+            results.model = modelId;
+            const model = lmStudioModels.find(item => item.id === modelId);
+            if (!model) throw new Error('Локальная модель не найдена в LM Studio: ' + modelId);
+            if (singleDialog && model.maxContextLength > 0 && config.contextLength > model.maxContextLength) {
+                throw new Error('Контекст ' + config.contextLength + ' превышает максимум модели ' + model.maxContextLength);
+            }
+            const coldStart = Boolean(singleDialog?.benchmarkMeta?.coldStart);
+            const mismatch = model.state === 'loaded' && config.contextLength > 0
+                && Number(model.loadedContextLength) > 0 && Number(model.loadedContextLength) !== Number(config.contextLength);
+            if (mismatch && !config.reloadOnMismatch && !coldStart) {
+                results.actualContext = Number(model.loadedContextLength);
+                setStatus(modelId + ' уже загружена с контекстом ' + model.loadedContextLength + '; требуется ' + config.contextLength + '. Используется текущий экземпляр.');
+                logAction('lm_studio_context_mismatch', {modelId, actual:model.loadedContextLength, requested:config.contextLength});
+                continue;
+            }
+            if (model.state === 'loaded' && !mismatch && !coldStart) {
+                results.actualContext = Number(model.loadedContextLength);
+                continue;
+            }
+            addMessage('Подготовка локальных моделей ' + index + '/' + localRequired.length + ': ' + modelId + ' · контекст ' + config.contextLength, 'note');
+            if (model.state === 'loaded') {
+                results.loads.push({action:'unload', ...(await runModelOperation('unload', modelId,
+                    {instanceId:model.loadedInstances?.[0]?.id || ''}, 'script'))});
+            }
+            const loaded = await runModelOperation('load', modelId, config, 'script');
+            results.loads.push({action:'load', ...loaded});
+            await refreshLmStudioStatus(true);
+            results.actualContext = Number(lmStudioModels.find(item => item.id === modelId)?.loadedContextLength || 0);
+        }
+        setStatus('Локальные модели подготовлены. Запускаю скрипт…');
+        return results;
+    }
+    async function sampleBenchmarkMemory() {
+        const response = await fetch('/api/lm-studio/memory');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Не удалось измерить RAM');
+        return data.memory;
+    }
+    async function executeBenchmarkTurn(message, overrides) {
+        const samples = [];
+        const errors = [];
+        let sampling = true;
+        const sample = async () => {
+            try { const memory = await sampleBenchmarkMemory(); if (sampling) samples.push(memory); }
+            catch (error) { errors.push(error.message); }
+        };
+        await sample();
+        const timer = setInterval(sample, Number(scriptData.evaluation.ramSampleIntervalMs || 2000));
+        let result;
+        try { result = await executeTurn(message.text, overrides); }
+        finally {
+            sampling = false; clearInterval(timer); await sampleBenchmarkMemory().then(memory => samples.push(memory)).catch(error => errors.push(error.message));
+        }
+        const values = key => samples.map(sample => Number(sample?.[key] || 0)).filter(Number.isFinite);
+        const lm = values('lmStudioRssBytes');
+        const ram = {available:samples.length > 0, sampleCount:samples.length,
+            beforeLmStudioBytes:lm[0] || 0, peakLmStudioBytes:lm.length ? Math.max(...lm) : 0,
+            afterLmStudioBytes:lm[lm.length - 1] || 0,
+            beforeSystemUsedBytes:values('usedBytes')[0] || 0,
+            peakSystemUsedBytes:values('usedBytes').length ? Math.max(...values('usedBytes')) : 0,
+            afterSystemUsedBytes:values('usedBytes').at(-1) || 0, sampleErrors:errors};
+        const chat = (result?.llmCalls || []).find(call => call.kind === 'chat');
+        const turnErrors = [...(result?.errors || [])];
+        if (chat && !String(chat.response || '').trim()) turnErrors.push('Пустой ответ');
+        return {result, turn:{label:message.label, textChars:message.text.length, calls:result?.llmCalls || [],
+            error:turnErrors.join('; '), ram}};
     }
 
     async function runScript() {
         if (!scriptData?.dialogs?.length || busy) return;
+        const benchmark = isLocalBenchmark();
+        const runDialogs = expandedScriptDialogs();
         scriptActive = true; abortRequested = false; scriptPauseRequested = false;
         setBusy(true, true); scriptDialogIds = []; lastScriptResults = [];
+        lastScriptBenchmark = benchmark ? {startedAt:new Date().toISOString(),
+            slowdownThresholdPercent:scriptData.evaluation.slowdownThresholdPercent || 30, runs:[]} : null;
         $('scriptResults').style.display = 'none';
         const originSession = sessionId;
-        addMessage('Запуск скрипта: ' + scriptData.dialogs.length + ' диалог(ов)', 'note');
+        const failedModels = new Set();
+        addMessage('Запуск скрипта: ' + runDialogs.length + ' диалог(ов)', 'note');
         try {
-            for (const dialog of scriptData.dialogs) {
+            if (!benchmark) await prepareScriptModels();
+            for (const dialog of runDialogs) {
                 if (abortRequested) break;
-                // Keep the existing transcript and append every script dialog to it.
+                const meta = dialog.benchmarkMeta || {};
+                if (benchmark && failedModels.has(meta.model)) {
+                    lastScriptBenchmark.runs.push({...meta, skipped:true, error:'Пропущено после ошибки предыдущего уровня контекста', loads:[], turns:[]});
+                    continue;
+                }
                 sessionId = null; paused = false;
                 $('pauseBtn').classList.add('hidden'); $('abortBtn').classList.add('hidden');
                 $('pauseBtn').textContent = 'Пауза';
                 addMessage('Скрипт: ' + (dialog.name || 'Диалог'), 'note');
+                const benchmarkRun = benchmark ? {...meta, loads:[], turns:[]} : null;
+                try {
+                    if (benchmark) Object.assign(benchmarkRun, await prepareScriptModels(dialog));
+                } catch (error) {
+                    benchmarkRun.error = error.message; lastScriptBenchmark.runs.push(benchmarkRun);
+                    if (scriptData.evaluation.stopOnError !== false) failedModels.add(meta.model);
+                    setStatus(error.message, true); addMessage(error.message, 'error');
+                    continue;
+                }
                 const overrides = {...(dialog.settings || {}), profileId:dialog.profileId || '', sessionId:null};
                 if (dialog.settings?.contextMessages || dialog.settings?.slidingMessages || dialog.settings?.stickyKeep || dialog.settings?.summaryKeep) {
                     overrides.windowSize = dialog.settings.contextMessages || dialog.settings.slidingMessages || dialog.settings.stickyKeep || dialog.settings.summaryKeep;
                 }
                 let last = null;
                 const stats = {};
-                for (const message of dialog.messages || []) {
+                for (let messageIndex = 0; messageIndex < (dialog.messages || []).length; messageIndex++) {
                     if (abortRequested) break;
-                    $('typingText').textContent = (dialog.name || 'Диалог') + ' · ' + ((dialog.messages || []).indexOf(message) + 1) + '/' + (dialog.messages || []).length;
-                    last = await executeTurn(message, overrides);
+                    const message = dialog.messages[messageIndex];
+                    $('typingText').textContent = (dialog.name || 'Диалог') + ' · ' + (messageIndex + 1) + '/' + dialog.messages.length;
+                    if (benchmark) {
+                        const measured = await executeBenchmarkTurn(message, overrides);
+                        last = measured.result; benchmarkRun.turns.push(measured.turn);
+                    } else last = await executeTurn(typeof message === 'string' ? message : message.text, overrides);
                     overrides.sessionId = sessionId;
-                    // A script-level pause also works when the turn has no tool steps.
                     await waitForScriptResume();
-                    if (!last?.done || last.done.aborted) { abortRequested = true; break; }
+                    if (last?.done?.aborted) { abortRequested = true; break; }
+                    if (!last?.done) {
+                        if (benchmark) { benchmarkRun.error = benchmarkRun.turns.at(-1)?.error || 'Запрос не выполнен'; break; }
+                        abortRequested = true; break;
+                    }
                     for (const [key, value] of Object.entries(last.done.stats || {})) {
                         if (typeof value === 'number') stats[key] = (stats[key] || 0) + value;
                     }
                 }
                 if (sessionId) scriptDialogIds.push(sessionId);
+                if (benchmark) {
+                    if (benchmarkRun.turns.some(turn => turn.error) && !benchmarkRun.error) benchmarkRun.error = 'Ошибка или пустой ответ на уровне контекста';
+                    lastScriptBenchmark.runs.push(benchmarkRun);
+                    if (benchmarkRun.error && scriptData.evaluation.stopOnError !== false) failedModels.add(meta.model);
+                }
                 const layers = last?.memory?.layers || {};
                 const facts = last?.memory?.facts || [];
                 lastScriptResults.push({name:dialog.name || 'Диалог', sessionId, stats, layers, facts});
             }
+        } catch (error) {
+            setStatus('Скрипт остановлен: ' + error.message, true);
+            addMessage('Скрипт остановлен: ' + error.message, 'error');
+            logAction('script_failed', {error:error.message});
         } finally {
-            // Do not clear or replace the visible script transcript after completion.
+            if (lastScriptBenchmark) lastScriptBenchmark.completedAt = new Date().toISOString();
             scriptActive = false; scriptPauseRequested = false; releaseScriptPause();
             if (!sessionId) sessionId = originSession;
             setBusy(false); renderScriptResults();
@@ -1915,10 +2454,27 @@
     }
     function renderScriptResults() {
         const el = $('scriptResults');
-        if (!lastScriptResults.length) { el.style.display = 'none'; return; }
-        el.innerHTML = '<strong>Сравнение диалогов скрипта</strong><table><thead><tr><th>Диалог</th><th>Токены</th><th>LLM</th><th>ST</th><th>WT</th><th>LT</th><th>Факты</th></tr></thead><tbody>'
-            + lastScriptResults.map(r => '<tr><td>' + escapeHtml(r.name) + '</td><td>' + (r.stats.totalTokens ?? '—') + '</td><td>' + (r.stats.llmCalls ?? '—') + '</td><td>' + (r.layers.shortTerm?.estTokens ?? 0) + '</td><td>' + (r.layers.working?.estTokens ?? 0) + '</td><td>' + (r.layers.longTerm?.estTokens ?? 0) + '</td><td>' + r.facts.length + '</td></tr>').join('') + '</tbody></table>';
-        el.style.display = 'block'; $('analyzeScript').disabled = !scriptDialogIds.length;
+        if (!lastScriptResults.length && !lastScriptBenchmark?.runs.length) { el.style.display = 'none'; return; }
+        if (lastScriptBenchmark) {
+            const rows = [];
+            for (const run of lastScriptBenchmark.runs) {
+                if (!run.turns?.length) rows.push('<tr><td>' + escapeHtml(run.model) + '</td><td>' + run.requestedContext + '</td><td colspan="5">' + escapeHtml(run.error || 'Не выполнено') + '</td></tr>');
+                for (const turn of run.turns || []) {
+                    const call = turn.calls?.find(item => item.kind === 'chat');
+                    const speed = call?.durationMs > 0 && call.usage?.completionTokens > 0 ? (call.usage.completionTokens * 1000 / call.durationMs).toFixed(1) : '—';
+                    const loadMs = (run.loads || []).filter(item => item.action === 'load').reduce((sum,item) => sum + Number(item.durationMs || 0), 0);
+                    rows.push('<tr><td>' + escapeHtml(run.model) + '</td><td>' + run.requestedContext + ' / ' + (run.actualContext || '—') + '</td><td>'
+                        + escapeHtml(turn.label) + '</td><td>' + speed + '</td><td>' + (turn.ram?.available ? formatBytes(turn.ram.peakLmStudioBytes) : '—') + '</td><td>'
+                        + (loadMs ? formatDuration(loadMs) : 'уже загружена') + '</td><td>' + escapeHtml(turn.error || 'OK') + '</td></tr>');
+                }
+            }
+            el.innerHTML = '<strong>Benchmark локальных моделей</strong><table><thead><tr><th>Модель</th><th>Контекст запрош. / факт.</th><th>Запрос</th><th>Ток./с</th><th>Пик RAM</th><th>Загрузка</th><th>Статус</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+        } else {
+            el.innerHTML = '<strong>Сравнение диалогов скрипта</strong><table><thead><tr><th>Диалог</th><th>Токены</th><th>LLM</th><th>ST</th><th>WT</th><th>LT</th><th>Факты</th></tr></thead><tbody>'
+                + lastScriptResults.map(r => '<tr><td>' + escapeHtml(r.name) + '</td><td>' + (r.stats.totalTokens ?? '—') + '</td><td>' + (r.stats.llmCalls ?? '—') + '</td><td>' + (r.layers.shortTerm?.estTokens ?? 0) + '</td><td>' + (r.layers.working?.estTokens ?? 0) + '</td><td>' + (r.layers.longTerm?.estTokens ?? 0) + '</td><td>' + r.facts.length + '</td></tr>').join('') + '</tbody></table>';
+        }
+        el.style.display = 'block';
+        $('analyzeScript').disabled = lastScriptBenchmark ? !lastScriptBenchmark.runs.length : !scriptDialogIds.length;
     }
 
     function normalizeAnalysisText(text) {
@@ -1946,8 +2502,11 @@
     function renderAnalysis(data, scope) {
         scope = data.scope || scope;
         const reply = normalizeAnalysisText(data.reply);
+        const benchmark = scope === 'script' && data.benchmark && data.model === 'deterministic';
+        const title = benchmark ? 'Benchmark локальных моделей'
+            : 'Анализ ' + (scope === 'script' ? 'скрипта' : 'диалога') + ' · ' + String(data.model || '');
         const el = addMessage('', 'analysis assistant md');
-        el.innerHTML = '<strong>Анализ ' + (scope === 'script' ? 'скрипта' : 'диалога') + ' · ' + escapeHtml(data.model) + '</strong><div class="analysis-content"></div>'
+        el.innerHTML = '<strong>' + escapeHtml(title) + '</strong><div class="analysis-content"></div>'
             + '<button class="btn small analysis-save" type="button">Сохранить MD</button>';
         el.querySelector('.analysis-content').innerHTML = renderMarkdown(reply);
         el.querySelector('.analysis-save').onclick = () => saveAnalysisMarkdown(reply, data.model, scope);
@@ -1971,13 +2530,14 @@
         throw new Error('Результат анализа не появился. Повторите запрос позже.');
     }
     async function analyze(scope) {
-        if (busy || (scope === 'dialog' && !sessionId) || (scope === 'script' && !scriptDialogIds.length)) return;
-        setBusy(true, false); $('typingText').textContent = 'Анализ моделью ' + $('analysisModel').value + '…';
+        const hasScriptResults = isLocalBenchmark() ? Boolean(lastScriptBenchmark?.runs.length) : scriptDialogIds.length > 0;
+        if (busy || (scope === 'dialog' && !sessionId) || (scope === 'script' && !hasScriptResults)) return;
+        setBusy(true, false); $('typingText').textContent = isLocalBenchmark() ? 'Формирование таблицы аппаратных замеров…' : 'Анализ моделью ' + $('analysisModel').value + '…';
         const requestId = crypto.randomUUID();
         try {
             let data;
             try {
-                const response = await fetch('/api/v2/agent/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({requestId, dialogId:sessionId, dialogIds:scope === 'script' ? scriptDialogIds : undefined, script:scope === 'script' ? scriptData : undefined, model:$('analysisModel').value, scope})});
+                const response = await fetch('/api/v2/agent/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({requestId, dialogId:sessionId, dialogIds:scope === 'script' ? scriptDialogIds : undefined, script:scope === 'script' ? scriptData : undefined, benchmark:scope === 'script' ? lastScriptBenchmark : undefined, model:$('analysisModel').value, scope})});
                 data = await response.json(); if (!response.ok) throw new Error(data.error || 'Analysis failed');
             } catch (error) {
                 if (error.message !== 'Failed to fetch') throw error;
@@ -2365,6 +2925,8 @@
         sessionId = data.sessionId; chatEl.innerHTML = '<div class="empty">Новая задача. Short-term и working очищены, конфиг агента взят из выбранного профиля. Расписание предыдущего чата отключено.</div>';
         dialogStats = emptyDialogStats(); renderDialogStats();
         currentMemory = data.memory; renderMemory(currentMemory); scriptDialogIds = []; lastScriptResults = []; renderScriptResults();
+        lastResponseSpeed = null;
+        applyDialogSettings(data.settings || {}); loadRelevanceForKb();
         localStorage.setItem('agentV2ProfileId', profileId);
     };
     $('resetAll').onclick = async () => {
@@ -2426,23 +2988,43 @@
         catch { setStatus('Некорректный скрипт: нужен объект с массивом dialogs.', true); }
     };
     for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragMode','ragSearchType','ragPreFilterTopK','ragTopK','ragMinScore','ragSufficiencyEnabled','ragSufficiencyThreshold','ragMaxTokens','ragMaxPerDocument','ragNeighborWindow','ragParentContext']) $(id).addEventListener('change', saveSettings);
+    $('mainModel').addEventListener('change', () => { renderModelRuntimeInfo(); renderLoadConfig(); });
+    $('lmSettingsModel').addEventListener('change', () => renderLoadConfig($('lmSettingsModel').value));
+    for (const id of ['lmContextLength','lmEvalBatchSize','lmFlashAttention','lmOffloadKvCache','lmReloadOnMismatch',...lmGenerationFieldIds]) $(id).addEventListener('change', saveLoadConfig);
+    $('lmLoopDetection').addEventListener('change', () => $('lmLoopRepeatThreshold').disabled = !$('lmLoopDetection').checked);
+    $('refreshLocalModels').onclick = () => refreshLmStudioStatus().catch(error => setStatus(error.message, true));
+    $('cancelModelOperation').onclick = async () => {
+        const operation = [...activeModelOperations.values()].find(item => item.type === 'load');
+        if (!operation) return;
+        $('cancelModelOperation').disabled = true;
+        try {
+            const response = await fetch('/api/lm-studio/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({operationId:operation.operationId})});
+            const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Не удалось отменить загрузку.');
+            Object.assign(operation, data); setStatus('Отмена загрузки запрошена…');
+            logAction('lm_studio_load_cancel_requested', {operationId:operation.operationId, modelId:operation.modelId});
+        } catch (error) { setStatus(error.message, true); }
+        finally { $('cancelModelOperation').disabled = false; }
+    };
     $('ragKbId').addEventListener('change', () => { loadRelevanceForKb(); saveSettings(); });
     for (const id of ['ragFilterMode','ragSimilarityThreshold','ragBm25Threshold','ragHeuristicThreshold','ragRelevanceModel','ragLlmThreshold','ragFilterCandidates','ragRelevanceOnError','ragRewriteEnabled','ragRewriteModel']) $(id).addEventListener('change', saveRelevanceSettings);
+    $('applySettingsPreset').onclick = () => applySettingsPreset().catch(error => setStatus(error.message, true));
 
+    function applyDialogSettings(settings) {
+        const mapping = {model:'mainModel', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
+            stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts',
+            ragKbId:'ragKbId', ragMode:'ragMode', ragSearchType:'ragSearchType', ragPreFilterTopK:'ragPreFilterTopK', ragTopK:'ragTopK', ragMinScore:'ragMinScore', ragSufficiencyEnabled:'ragSufficiencyEnabled', ragSufficiencyThreshold:'ragSufficiencyThreshold', ragMaxTokens:'ragMaxTokens', ragMaxPerDocument:'ragMaxPerDocument', ragNeighborWindow:'ragNeighborWindow', ragParentContext:'ragParentContext'};
+        for (const [key,id] of Object.entries(mapping)) if (settings[key] !== undefined && $(id)) {
+            if ($(id).type === 'checkbox') $(id).checked = settings[key]; else $(id).value = settings[key];
+        }
+        if (Array.isArray(settings.mcpServerIds)) selectedMcpServerIds = new Set(settings.mcpServerIds);
+        if (settings.relevance) applyRelevanceSettings(settings.relevance);
+        updateCompressionUi(); renderMcpOptions(); renderModelRuntimeInfo();
+    }
     async function restoreDialogSettings() {
         if (!sessionId) { renderScheduleList(); return; }
         const response = await fetch('/api/v2/agent/dialog/settings?dialog=' + encodeURIComponent(sessionId));
         const settings = await response.json();
-        if (response.ok && Object.keys(settings).length) {
-            const mapping = {model:'mainModel', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
-                stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts',
-                ragKbId:'ragKbId', ragMode:'ragMode', ragSearchType:'ragSearchType', ragPreFilterTopK:'ragPreFilterTopK', ragTopK:'ragTopK', ragMinScore:'ragMinScore', ragSufficiencyEnabled:'ragSufficiencyEnabled', ragSufficiencyThreshold:'ragSufficiencyThreshold', ragMaxTokens:'ragMaxTokens', ragMaxPerDocument:'ragMaxPerDocument', ragNeighborWindow:'ragNeighborWindow', ragParentContext:'ragParentContext'};
-            for (const [key,id] of Object.entries(mapping)) if (settings[key] !== undefined && $(id)) {
-                if ($(id).type === 'checkbox') $(id).checked = settings[key]; else $(id).value = settings[key];
-            }
-            if (Array.isArray(settings.mcpServerIds)) selectedMcpServerIds = new Set(settings.mcpServerIds);
-            updateCompressionUi(); renderMcpOptions();
-        }
+        if (response.ok && Object.keys(settings).length) applyDialogSettings(settings);
         await loadSchedules();
     }
 
@@ -2452,14 +3034,17 @@
         ragKnowledgeBases = items;
         $('ragKbId').innerHTML = '<option value="">Не подключена</option>' + items.filter(x => x.active)
             .map(x => '<option value="' + escapeHtml(x.id) + '">' + escapeHtml(x.name) + '</option>').join('');
+        if (items.some(x => x.active && x.id === '2d8d434c-229b-4424-9694-b2cf009389c8')) $('ragKbId').value = '2d8d434c-229b-4424-9694-b2cf009389c8';
     }
 
     async function init() {
         await loadKnowledgeBases();
         const response = await fetch('/api/models'); const data = await response.json();
+        modelDefinitions = data.models || [];
         for (const select of [$('mainModel'), $('analysisModel')]) select.innerHTML = (data.models || []).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
         for (const select of [$('ragRelevanceModel'), $('ragRewriteModel')]) select.innerHTML = '<option value="">Не выбрана</option>' + (data.models || []).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
-        $('mainModel').value = data.default; const analysis = (data.models || []).find(m => m.model === data.analysisModel); $('analysisModel').value = analysis?.id || data.default;
+        $('mainModel').value = (data.models || []).some(m => m.id === 'kimi') ? 'kimi' : data.default;
+        const analysis = (data.models || []).find(m => m.model === data.analysisModel); $('analysisModel').value = analysis?.id || data.default;
         try {
             const saved = JSON.parse(localStorage.getItem('agentV2Settings') || 'null');
             if (saved) {
@@ -2470,12 +3055,15 @@
                 if (saved.compression === 'sticky') { $('compression').value = 'lastN'; $('stickyFacts').checked = true; }
             }
         } catch { /* defaults */ }
-        updateCompressionUi();
+        updateCompressionUi(); renderModelRuntimeInfo(); renderLoadConfig();
         await Promise.all([loadProfiles(localStorage.getItem('agentV2ProfileId') || ''), loadMcpServers()]);
+        await refreshLmStudioStatus(true);
         await restoreHistory();
         setInterval(syncScheduledChat, 2000);
+        setInterval(() => { if (!document.hidden) refreshLmStudioStatus(true); }, 15000);
+        setInterval(() => { if (!document.hidden && activeModelOperations.size) { updateModelOperationBar(); refreshLmStudioStatus(true); } }, 5000);
         await restoreDialogSettings();
-        loadRelevanceForKb();
+        loadRelevanceForKb(); renderLoadConfig();
         refreshMcpConnection(false);
     }
     init().catch(e => setStatus(e.message, true));

@@ -312,7 +312,7 @@ public class MemoryStore {
             ps.setString(1, id);
             ps.setString(2, title == null || title.isBlank() ? "Диалог" : title);
             ps.setString(3, agentConfig().toString());
-            ps.executeUpdate();
+            if (ps.executeUpdate() > 0) saveDialogSettings(id, AgentV2Defaults.settings());
             if (profileId != null && !profileId.isBlank()) applyProfile(id, profileId);
             setCurrentDialog(id);
         } catch (SQLException e) {

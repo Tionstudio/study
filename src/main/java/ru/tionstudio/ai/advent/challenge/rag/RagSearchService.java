@@ -243,7 +243,7 @@ public final class RagSearchService {
             if (client == null) throw new IllegalArgumentException("Модель переформулировки не найдена: " + modelRef);
             String prompt = rewritePrompt(original, request);
             LlmClient.ChatResult reply = client.chatOnce(List.of(new LlmClient.Message("user", prompt)),
-                    new LlmClient.ChatOptions("none", "", null, List.of(), "none", null));
+                    new LlmClient.ChatOptions("none", "", null, List.of(), "none", null, null, null, false, 5));
             String rewritten = reply.reply().trim();
             if (rewritten.isBlank() || rewritten.length() > 4000 || rewritten.indexOf('\n') >= 0
                     && rewritten.lines().count() > 3) throw new IllegalArgumentException("Пустая или некорректная переформулировка");
@@ -288,7 +288,7 @@ public final class RagSearchService {
                 """.formatted(query, input);
         try {
             LlmClient.ChatResult reply = client.chatOnce(List.of(new LlmClient.Message("user", prompt)),
-                    new LlmClient.ChatOptions("none", "", null, List.of(), "none", null));
+                    new LlmClient.ChatOptions("none", "", null, List.of(), "none", null, null, null, false, 5));
             filter.put("requests", 1);
             if (reply.totalTokens() != null) filter.put("tokens", reply.totalTokens());
             JsonNode parsed = parseArray(reply.reply());
