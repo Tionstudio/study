@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Совет персонажей — локальная LLM</title>
+  <style>
+    :root{--bg:oklch(0.18 0.015 165);--surface:oklch(0.215 0.017 165);--raised:oklch(0.25 0.02 165);--text:oklch(0.94 0.015 100);--muted:oklch(0.72 0.025 155);--line:oklch(0.36 0.025 160);--accent:oklch(0.79 0.13 85);--danger:oklch(0.7 0.17 28);--ok:oklch(0.75 0.13 155);--font:'Segoe UI',Arial,sans-serif;--display:Georgia,'Times New Roman',serif}
+    *{box-sizing:border-box}html{background:var(--bg);scroll-behavior:smooth}body{margin:0;min-height:100dvh;color:var(--text);font:16px/1.65 var(--font);background:radial-gradient(ellipse at 90% 0%,oklch(0.25 0.04 150 / .35),transparent 42%),var(--bg)}button,textarea{font:inherit}button,a,summary{-webkit-tap-highlight-color:transparent}button{cursor:pointer}button:focus-visible,a:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.45}a{color:inherit}.shell{width:min(1180px,calc(100% - 32px));margin:auto;padding:24px 0 64px}.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:24px;border-bottom:1px solid var(--line)}.brand{display:flex;align-items:center;gap:12px;font-weight:650;letter-spacing:.02em}.mark{width:32px;height:32px;color:var(--accent)}.agent-link{display:flex;align-items:center;gap:8px;min-height:44px;color:var(--muted);text-decoration:none;transition:color .18s}.agent-link:hover{color:var(--text)}.hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,.65fr);gap:64px;padding:64px 0 48px;align-items:end}.eyebrow{color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.18em;font-weight:700;margin:0 0 16px}.hero h1{font:clamp(42px,6vw,74px)/1.02 var(--display);font-weight:400;letter-spacing:-.035em;margin:0;max-width:800px}.hero h1 em{color:var(--accent);font-weight:400}.hero-copy{color:var(--muted);max-width:65ch;margin:24px 0 0}.model-panel{padding-left:24px;border-left:1px solid var(--line)}.model-label{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}.model-name{font-weight:650;margin:8px 0 12px;overflow-wrap:anywhere}.model-state{display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:14px;min-height:24px}.state-dot{flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-top:7px}.state-dot.loaded{background:var(--ok)}.state-dot.busy{background:var(--accent);animation:pulse 1.2s ease-in-out infinite}.state-dot.error{background:var(--danger)}.model-time{font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}.question-section{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:end;padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:12px}label{display:block;font-weight:650;margin-bottom:10px}.hint{color:var(--muted);font-size:13px;font-weight:400;margin-left:8px}textarea{width:100%;min-height:132px;resize:vertical;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);padding:16px;line-height:1.6;transition:border-color .18s}textarea:hover{border-color:var(--muted)}textarea:disabled{opacity:.65}.input-meta{display:flex;justify-content:space-between;gap:16px;color:var(--muted);font-size:12px;margin-top:8px}.actions{display:flex;gap:8px}.primary,.secondary,.retry{border:1px solid transparent;border-radius:8px;min-height:48px;padding:12px 20px;font-weight:650;transition:background .18s,transform .18s,border-color .18s}.primary{background:var(--accent);color:oklch(0.22 0.035 80);white-space:nowrap}.primary:hover:not(:disabled){background:oklch(0.85 0.12 85)}.primary:active:not(:disabled),.secondary:active:not(:disabled){transform:translateY(1px)}.secondary{background:transparent;color:var(--text);border-color:var(--line)}.secondary:hover:not(:disabled){background:var(--raised);border-color:var(--muted)}.stop{display:none}.stop.visible{display:block}.global-message{display:none;margin-top:16px;padding:12px 16px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}.global-message.visible{display:block}.global-message.error{border-color:var(--danger);color:var(--text)}.council{padding-top:56px}.section-heading{display:flex;align-items:end;justify-content:space-between;gap:24px;margin-bottom:20px}.section-heading h2{font:32px/1.2 var(--display);font-weight:400;margin:0}.section-heading p{margin:0;color:var(--muted);font-size:14px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.persona{position:relative;display:flex;flex-direction:column;min-width:0;min-height:310px;padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:12px;transition:border-color .2s,transform .2s}.persona.active{border-color:var(--accent);transform:translateY(-2px)}.persona.failed{border-color:var(--danger)}.persona-head{display:flex;align-items:center;gap:12px}.persona-icon{width:40px;height:40px;display:grid;place-items:center;color:var(--accent);background:var(--raised);border-radius:50%}.persona-icon svg{width:20px;height:20px}.persona h3{margin:0;font:24px/1.2 var(--display);font-weight:400}.role-subtitle{font-size:12px;color:var(--muted);margin-top:3px}.persona-body{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);margin:24px 0 16px;flex:1}.persona.done .persona-body{color:var(--text)}.placeholder{font-size:14px}.card-status{display:flex;align-items:center;gap:8px;min-height:28px;font-size:12px;color:var(--muted)}.spinner{width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}.retry{display:none;background:transparent;color:var(--text);border-color:var(--line);font-size:13px;min-height:44px;margin-top:12px;padding:8px 12px}.retry.visible{display:block}.retry:hover{background:var(--raised)}.diagnostics{display:none;margin-top:12px;color:var(--muted);font-size:12px}.diagnostics pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto}.synthesis{margin-top:16px;padding:32px;background:var(--raised);border:1px solid var(--line);border-radius:12px}.synthesis.active{border-color:var(--accent)}.synthesis.failed{border-color:var(--danger)}.synthesis h3{font:30px/1.2 var(--display);font-weight:400;margin:0}.synthesis .persona-body{max-width:75ch;font-size:17px}.footer{display:flex;justify-content:space-between;gap:16px;border-top:1px solid var(--line);margin-top:48px;padding-top:20px;color:var(--muted);font-size:12px}.local-badge{color:var(--ok)}@keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{opacity:.35}}
+    @media(max-width:900px){.hero{grid-template-columns:1fr;gap:32px;padding:40px 0 32px}.model-panel{padding:20px 0 0;border-left:0;border-top:1px solid var(--line)}.cards{grid-template-columns:1fr}.persona{min-height:220px}.question-section{grid-template-columns:1fr}.actions{justify-content:flex-start}.hero h1{font-size:52px}}
+    @media(max-width:520px){.shell{width:min(100% - 24px,1180px);padding-top:12px}.topbar{align-items:flex-start}.agent-link span{display:none}.hero{padding-top:32px}.hero h1{font-size:42px}.hero-copy{font-size:16px}.question-section{padding:16px}.hint{display:block;margin:4px 0 0}.section-heading{display:block}.section-heading p{margin-top:8px}.actions{flex-wrap:wrap}.primary,.secondary{flex:1}.synthesis{padding:24px 18px}.footer{flex-direction:column}.input-meta{display:block}.input-meta span{display:block}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation:none!important;transition:none!important}}
+  </style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div class="brand"><svg class="mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="13" stroke="currentColor"/><circle cx="16" cy="10" r="2" fill="currentColor"/><circle cx="10" cy="20" r="2" fill="currentColor"/><circle cx="22" cy="20" r="2" fill="currentColor"/><path d="m16 12-5 6m12 0-5-6m-6 8h8" stroke="currentColor"/></svg>Совет персонажей</div>
+    <a class="agent-link" href="/v2/agent.html"><span>К агенту</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.7"/></svg></a>
+  </header>
+
+  <section class="hero" aria-labelledby="page-title">
+    <div><p class="eyebrow">Три взгляда. Одно решение.</p><h1 id="page-title">Сложный вопрос<br><em>становится яснее.</em></h1><p class="hero-copy">Аналитик разберёт факты, Скептик найдёт слабые места, а Практик предложит действие. Затем совет соберёт всё в общий вывод.</p></div>
+    <aside class="model-panel" aria-label="Состояние локальной модели"><div class="model-label">Локальная модель</div><div class="model-name">qwen3.6-35b-a3b</div><div class="model-state" role="status" aria-live="polite"><span id="state-dot" class="state-dot busy"></span><span id="model-state">Проверяем LM Studio…</span></div><div id="model-time" class="model-time"></div></aside>
+  </section>
+
+  <section class="question-section" aria-label="Новый совет">
+    <div><label for="problem">Что нужно обдумать?<span class="hint">Контекст, сомнения и желаемый результат</span></label><textarea id="problem" maxlength="8000" placeholder="Например: получил предложение о работе с интересными задачами, но меньшей зарплатой. Стоит ли соглашаться?"></textarea><div class="input-meta"><span>Минимум 10 символов. Данные не отправляются в облако.</span><span id="counter">0 / 8000</span></div></div>
+    <div class="actions"><button id="start" class="primary" type="button">Собрать совет</button><button id="stop" class="secondary stop" type="button">Остановить</button></div>
+  </section>
+  <div id="global-message" class="global-message" role="alert"></div>
+
+  <section class="council" aria-labelledby="council-title">
+    <div class="section-heading"><h2 id="council-title">Ваш совет</h2><p>Карточки наполняются по очереди — так модель работает стабильнее.</p></div>
+    <div class="cards">
+      <article id="card-analyst" class="persona"><div class="persona-head"><div class="persona-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 19V9m6 10V5m6 14v-7m4 7H2" stroke="currentColor" stroke-width="1.6"/></svg></div><div><h3>Аналитик</h3><div class="role-subtitle">Факты и причинные связи</div></div></div><div id="body-analyst" class="persona-body placeholder">Опишите ситуацию выше — анализ появится здесь.</div><div id="status-analyst" class="card-status">Ожидает</div><button class="retry" data-role="analyst" type="button">Повторить ответ</button><details class="diagnostics" id="diag-analyst"><summary>Диагностика</summary><pre></pre></details></article>
+      <article id="card-skeptic" class="persona"><div class="persona-head"><div class="persona-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 3.5 7v5c0 4.6 3.5 7.8 8.5 9 5-1.2 8.5-4.4 8.5-9V7L12 3Z" stroke="currentColor" stroke-width="1.6"/><path d="m8.5 9 7 7m0-7-7 7" stroke="currentColor" stroke-width="1.6"/></svg></div><div><h3>Скептик</h3><div class="role-subtitle">Риски и слабые допущения</div></div></div><div id="body-skeptic" class="persona-body placeholder">Проверит решение на прочность после Аналитика.</div><div id="status-skeptic" class="card-status">Ожидает</div><button class="retry" data-role="skeptic" type="button">Повторить ответ</button><details class="diagnostics" id="diag-skeptic"><summary>Диагностика</summary><pre></pre></details></article>
+      <article id="card-practitioner" class="persona"><div class="persona-head"><div class="persona-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m13 3-8 11h6l-1 7 9-12h-6V3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></div><div><h3>Практик</h3><div class="role-subtitle">Действия и критерии успеха</div></div></div><div id="body-practitioner" class="persona-body placeholder">Предложит план после разбора фактов и рисков.</div><div id="status-practitioner" class="card-status">Ожидает</div><button class="retry" data-role="practitioner" type="button">Повторить ответ</button><details class="diagnostics" id="diag-practitioner"><summary>Диагностика</summary><pre></pre></details></article>
+    </div>
+    <article id="card-synthesis" class="synthesis"><h3>Общий вывод</h3><div id="body-synthesis" class="persona-body placeholder">Здесь появится сбалансированное решение без повторения всех мнений.</div><div id="status-synthesis" class="card-status">Ожидает мнений совета</div><button class="retry" data-role="synthesis" type="button">Повторить вывод</button><details class="diagnostics" id="diag-synthesis"><summary>Диагностика</summary><pre></pre></details></article>
+  </section>
+  <footer class="footer"><span class="local-badge">Работает только с LM Studio на вашем компьютере</span><span>Закрытие страницы отменяет текущую генерацию</span></footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const roles = ['analyst', 'skeptic', 'practitioner', 'synthesis'];
+  const names = {analyst:'Аналитик',skeptic:'Скептик',practitioner:'Практик',synthesis:'Общий вывод'};
+  const answers = {analyst:'',skeptic:'',practitioner:'',synthesis:''};
+  const $ = id => document.getElementById(id);
+  const active = new Map();
+  let busy = false, cancelled = false, loadOperation = '', elapsedTimer = null, startedAt = 0;
+
+  function setModel(text, state='') {
+    $('model-state').textContent = text;
+    $('state-dot').className = 'state-dot' + (state ? ' ' + state : '');
+  }
+  function setGlobal(text='', error=false) {
+    $('global-message').textContent = text;
+    $('global-message').className = 'global-message' + (text ? ' visible' : '') + (error ? ' error' : '');
+  }
+  function controls() {
+    $('problem').disabled = busy;
+    $('start').disabled = busy || $('problem').value.trim().length < 10;
+    $('start').textContent = answers.synthesis && !busy ? 'Собрать заново' : 'Собрать совет';
+    $('stop').classList.toggle('visible', busy);
+    document.querySelectorAll('.retry').forEach(b => b.disabled = busy);
+  }
+  function timer() {
+    clearInterval(elapsedTimer);
+    startedAt = Date.now();
+    elapsedTimer = setInterval(() => {
+      const seconds = ((Date.now()-startedAt)/1000).toFixed(0);
+      $('model-time').textContent = 'Прошло: ' + seconds + ' с';
+    }, 500);
+  }
+  function stopTimer() { clearInterval(elapsedTimer); elapsedTimer = null; }
+  async function jsonFetch(url, options={}) {
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || data.error || ('HTTP ' + response.status));
+    return data;
+  }
+  async function refreshModel() {
+    try {
+      const data = await jsonFetch('/api/lm-studio/status');
+      const model = data.models.find(m => m.id === 'qwen36');
+      if (!model) throw new Error('Модель qwen36 не найдена в конфигурации.');
+      if (model.state === 'loaded' || model.loadedInstances?.length) {
+        setModel('Готова к работе', 'loaded');
+        $('model-time').textContent = model.quantization ? 'Квантование: ' + model.quantization : '';
+        return true;
+      }
+      setModel('Не загружена — загрузим перед советом');
+      return false;
+    } catch (e) {
+      setModel('LM Studio недоступна', 'error');
+      $('model-time').textContent = 'Запустите LM Studio и локальный сервер.';
+      return false;
+    }
+  }
+  async function ensureModel() {
+    if (await refreshModel()) return;
+    if (cancelled) throw new Error('Операция отменена.');
+    setModel('Загружаем модель в память…', 'busy'); timer();
+    const operation = await jsonFetch('/api/lm-studio/load', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelId:'qwen36',source:'council'})});
+    loadOperation = operation.operationId;
+    while (!cancelled) {
+      await new Promise(r => setTimeout(r, 1000));
+      const current = await jsonFetch('/api/lm-studio/operations?id=' + encodeURIComponent(loadOperation));
+      $('model-state').textContent = current.message || 'Загружаем модель в память…';
+      if (current.status === 'loaded') {
+        loadOperation = ''; stopTimer();
+        setModel('Модель загружена', 'loaded');
+        $('model-time').textContent = 'Загрузка заняла ' + ((current.durationMs || (Date.now()-startedAt))/1000).toFixed(1) + ' с';
+        return;
+      }
+      if (['error','cancelled'].includes(current.status)) throw new Error(current.error || current.message || 'Загрузка отменена.');
+    }
+    throw new Error('Загрузка отменена.');
+  }
+  function prepareRole(role) {
+    answers[role] = '';
+    $('body-' + role).textContent = '';
+    $('body-' + role).classList.remove('placeholder');
+    $('card-' + role).className = role === 'synthesis' ? 'synthesis active' : 'persona active';
+    $('status-' + role).innerHTML = '<span class="spinner"></span>Генерирует ответ…';
+    $('card-' + role).querySelector('.retry').classList.remove('visible');
+    $('diag-' + role).style.display = 'none';
+  }
+  function renderAnswer(role, text) {
+    const escaped = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    $('body-' + role).innerHTML = escaped.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+  }
+  function roleDone(role, data) {
+    answers[role] = data.answer;
+    renderAnswer(role, data.answer);
+    $('card-' + role).className = role === 'synthesis' ? 'synthesis done' : 'persona done';
+    let status = 'Готово · ' + (data.durationMs/1000).toFixed(1) + ' с';
+    if (data.completionTokens && data.durationMs) status += ' · ' + (data.completionTokens/(data.durationMs/1000)).toFixed(1) + ' ток./с';
+    $('status-' + role).textContent = status;
+  }
+  function roleError(role, message) {
+    $('card-' + role).className = role === 'synthesis' ? 'synthesis failed' : 'persona failed';
+    $('body-' + role).textContent = answers[role] || 'Ответ не получен. Ваше описание и готовые карточки сохранены.';
+    $('status-' + role).textContent = 'Ошибка — можно повторить только эту карточку';
+    $('card-' + role).querySelector('.retry').classList.add('visible');
+    $('diag-' + role).style.display = 'block';
+    $('diag-' + role).querySelector('pre').textContent = message;
+  }
+  async function requestRole(role) {
+    prepareRole(role);
+    const runId = crypto.randomUUID();
+    const controller = new AbortController();
+    active.set(runId, controller);
+    try {
+      const response = await fetch('/api/v2/council/chat', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({runId,role,problem:$('problem').value.trim(),answers}),signal:controller.signal});
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.message || ('HTTP ' + response.status));
+      }
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = '', receivedDone = false;
+      while (true) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value,{stream:true});
+        const chunks = buffer.split('\n\n'); buffer = chunks.pop();
+        for (const chunk of chunks) {
+          const event = (chunk.match(/^event: (.+)$/m) || [])[1];
+          const line = (chunk.match(/^data: (.+)$/m) || [])[1];
+          if (!line) continue;
+          const data = JSON.parse(line);
+          if (event === 'token') { answers[role] += data.text; renderAnswer(role, answers[role]); }
+          if (event === 'done') { receivedDone = true; roleDone(role,data); }
+          if (event === 'cancelled') throw new DOMException('Отменено','AbortError');
+          if (event === 'error') throw new Error(data.message);
+        }
+      }
+      if (!receivedDone && !cancelled) throw new Error('Соединение завершилось до получения полного ответа.');
+    } finally { active.delete(runId); }
+  }
+  async function runFrom(index) {
+    if (busy) return;
+    const problem = $('problem').value.trim();
+    if (problem.length < 10) { setGlobal('Добавьте хотя бы 10 символов, чтобы совету было с чем работать.',true); $('problem').focus(); return; }
+    busy = true; cancelled = false; setGlobal(); controls(); timer();
+    for (let i=0;i<index;i++) if (!answers[roles[i]]) { index = i; break; }
+    try {
+      await ensureModel();
+      setModel('Формирует ответ совета…', 'busy');
+      for (let i=index;i<roles.length;i++) {
+        if (cancelled) break;
+        await requestRole(roles[i]);
+      }
+      if (!cancelled) { setModel('Совет готов', 'loaded'); setGlobal('Совет завершён. Можно повторить любую карточку или изменить описание и собрать совет заново.'); }
+    } catch (e) {
+      if (cancelled || e.name === 'AbortError') {
+        const role = roles.find(r => $('card-'+r).classList.contains('active'));
+        if (role) {
+          $('card-'+role).classList.remove('active');
+          $('status-'+role).textContent = 'Остановлено';
+          if (!answers[role]) {
+            $('body-'+role).textContent = 'Генерация остановлена пользователем.';
+            $('body-'+role).classList.add('placeholder');
+          }
+        }
+        setModel('Выполнение остановлено');
+        setGlobal('Выполнение остановлено. Введённый текст и готовые ответы сохранены.');
+      } else {
+        const role = roles.find(r => $('card-'+r).classList.contains('active')) || roles[index];
+        roleError(role,e.message);
+        setModel('Возникла ошибка', 'error');
+        setGlobal(e.message + ' Исправьте ситуацию и повторите карточку — предыдущие ответы не потеряны.',true);
+      }
+    } finally {
+      busy = false; stopTimer(); active.clear(); loadOperation = ''; controls();
+    }
+  }
+  function cancelAll() {
+    cancelled = true;
+    active.forEach((controller,runId) => {
+      controller.abort();
+      fetch('/api/v2/council/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({runId}),keepalive:true}).catch(()=>{});
+    });
+    if (loadOperation) fetch('/api/lm-studio/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operationId:loadOperation}),keepalive:true}).catch(()=>{});
+    setModel('Останавливаем выполнение…');
+  }
+  $('problem').addEventListener('input', () => { $('counter').textContent = $('problem').value.length + ' / 8000'; controls(); });
+  $('start').addEventListener('click', () => { roles.forEach(r => { answers[r]=''; }); runFrom(0); });
+  $('stop').addEventListener('click', cancelAll);
+  document.querySelectorAll('.retry').forEach(button => button.addEventListener('click', () => runFrom(roles.indexOf(button.dataset.role))));
+  window.addEventListener('pagehide', cancelAll);
+  controls(); refreshModel();
+})();
+</script>
+</body>
+</html>

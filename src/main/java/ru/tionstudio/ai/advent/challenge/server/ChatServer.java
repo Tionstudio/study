@@ -76,6 +76,7 @@ public class ChatServer {
         new RagController(ragStore, new RagPipeline(ragStore), ragSearch).register(server);
         new AgentV2Controller(clientsById, modelConfigs, defaultClient,
                 agentTools, permissionRegistry, ragSearch, lmStudio).register(server);
+        new CouncilController(clientsById, modelConfigs).register(server);
         server.createContext("/", this::handleStatic);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.start();
