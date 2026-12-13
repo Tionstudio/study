@@ -33,6 +33,14 @@
         h1 { margin: 0; font-size: 21px; letter-spacing: -.02em; }
         .badge { padding: 3px 8px; border-radius: 6px; background: var(--ink); color: var(--surface); font: 11px var(--code); }
         .nav { margin-left: auto; display: flex; gap: 12px; }
+        .active-model-status { display: inline-flex; align-items: center; gap: 7px; max-width: 520px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; font-weight: 600; white-space: nowrap; }
+        .active-model-status .model-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+        .active-model-status.local .model-dot { background: oklch(0.62 0.15 145); }
+        .active-model-status.cloud .model-dot { background: var(--accent); }
+        .active-model-status.fallback .model-dot { background: oklch(0.7 0.16 75); }
+        .active-model-status.offline { color: oklch(0.48 0.12 60); border-color: oklch(0.78 0.12 75); background: oklch(0.97 0.03 85); }
+        .active-model-status.offline .model-dot { background: oklch(0.6 0.16 55); }
+        .active-model-status.error { color: var(--danger); border-color: var(--danger); }
         .nav a { color: var(--accent-dark); text-decoration: none; }
         .nav a:hover { text-decoration: underline; }
         .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(400px, 500px); gap: 14px; }
@@ -337,6 +345,7 @@
 <div class="app">
     <header class="header">
         <h1>Агент с явной памятью</h1><span class="badge">v2</span>
+        <div id="activeModelStatus" class="active-model-status" role="status" aria-live="polite" title="Текущая модель и состояние соединения"><span class="model-dot"></span><span id="activeModelText">Модель не выбрана</span></div>
         <nav class="nav"><a href="/rag.html">Базы знаний</a></nav>
     </header>
 
@@ -645,6 +654,61 @@
     let lastScriptBenchmark = null;
     let dialogStats = emptyDialogStats();
     const pendingDecisions = new Map();
+    const activeModel = {phase:'idle', provider:'', model:'', kind:'', offline:!navigator.onLine,
+        cloudUnavailable:false, error:'', startedAt:0};
+
+    function renderActiveModel() {
+        const el = $('activeModelStatus');
+        if (!el) return;
+        const model = activeModel.model || ($('hybridEnabled')?.value === 'true'
+            ? $('hybridLocalModel')?.value : $('mainModel')?.value) || 'не выбрана';
+        const provider = activeModel.provider || ($('hybridEnabled')?.value === 'true' ? 'local' : 'standard');
+        const labels = {local:'Локально', cloud:'Облако', standard:'Модель'};
+        let text = labels[provider] + ' · ' + model;
+        let cls = provider === 'standard' ? '' : provider;
+        if (activeModel.phase === 'started') text += ' · запрос…';
+        else if (activeModel.phase === 'first_token') text += ' · генерация…';
+        else if (activeModel.phase === 'fallback') text = 'Проверка · local → ' + model;
+        else if (activeModel.phase === 'completed') text += ' · ответ получен';
+        else if (activeModel.phase === 'idle') text += ' · ожидание';
+        if (activeModel.phase === 'fallback') cls = 'fallback';
+        if (activeModel.offline) {
+            cls = 'offline';
+            text = 'Офлайн · ' + model + (activeModel.phase === 'started' ? ' · запрос…'
+                : activeModel.phase === 'first_token' ? ' · генерация…' : ' · облако недоступно');
+        } else if (activeModel.cloudUnavailable) {
+            cls = 'offline';
+            text = labels[provider] + ' · ' + model + ' · облако недоступно';
+        } else if (activeModel.phase === 'failed' && provider !== 'cloud') {
+            cls = 'error'; text = 'Ошибка · ' + model;
+        }
+        el.className = 'active-model-status ' + cls;
+        $('activeModelText').textContent = text;
+        el.title = activeModel.error || text;
+    }
+    function handleModelStatus(data) {
+        activeModel.phase = data.phase || 'idle';
+        activeModel.provider = data.provider || 'standard';
+        activeModel.model = data.model || '';
+        activeModel.kind = data.kind || '';
+        activeModel.startedAt = data.phase === 'started' ? Date.now() : activeModel.startedAt;
+        if (data.provider === 'cloud' && data.phase === 'failed') {
+            activeModel.cloudUnavailable = true; activeModel.error = data.error || 'Облачная модель недоступна';
+        } else if (data.provider === 'cloud' && data.phase === 'completed') {
+            activeModel.cloudUnavailable = false; activeModel.error = '';
+        } else if (data.phase === 'fallback') {
+            activeModel.error = '';
+        } else if (data.provider !== 'cloud') {
+            activeModel.error = data.error || '';
+        }
+        renderActiveModel();
+    }
+    function resetActiveModel() {
+        activeModel.phase = 'idle'; activeModel.provider = ''; activeModel.model = ''; activeModel.error = '';
+        renderActiveModel();
+    }
+    window.addEventListener('offline', () => { activeModel.offline = true; renderActiveModel(); });
+    window.addEventListener('online', () => { activeModel.offline = false; renderActiveModel(); });
 
     function escapeHtml(value) {
         return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1466,6 +1530,7 @@
                         reasoningEl.querySelector('summary').textContent = '🧠 Размышления · ' + reasoningChars + ' симв.';
                         scrollChat();
                     } else if (event === 'planning') $('typingText').textContent = 'Составление плана…';
+                    else if (event === 'model_status') handleModelStatus(data);
                     else if (event === 'llm_call') {
                         llmCalls.push(data);
                         if (data.kind === 'chat' && data.durationMs > 0 && data.usage?.completionTokens > 0) {
@@ -1542,7 +1607,7 @@
                         }
                     }
                     else if (event === 'error') { turnErrors.push(data.error || 'Ошибка запроса'); setStatus(data.error, true); addMessage(data.error, 'error'); }
-                    else if (event === 'done') { doneData = data; closeReasoning(); finishToolGroup(toolGroup); renderTurn(data, answerEl); }
+                    else if (event === 'done') { doneData = data; closeReasoning(); finishToolGroup(toolGroup); renderTurn(data, answerEl); resetActiveModel(); }
                 }
             }
             return {done:doneData, memory:currentMemory, sessionId, llmCalls, errors:turnErrors};
@@ -1602,6 +1667,10 @@
 
     function turnChips(done) {
         const stats = done.stats || {}; const chips = [];
+        if (stats.responseModel) {
+            const provider = {local:'локально', cloud:'облако', standard:'основная модель'}[stats.responseProvider] || 'модель';
+            chips.push('Ответ: ' + stats.responseModel + ' · ' + provider);
+        }
         if (stats.promptTokens != null) chips.push('Вход: ' + stats.promptTokens);
         if (stats.completionTokens != null) chips.push('Выход: ' + stats.completionTokens);
         if (stats.totalTokens != null) chips.push('Всего: ' + stats.totalTokens);
@@ -2289,6 +2358,9 @@
     function isLocalBenchmark() {
         return ['local_benchmark_v1', 'local_quality_benchmark_v1'].includes(scriptData?.evaluation?.type);
     }
+    function isHybridEvaluation() {
+        return scriptData?.evaluation?.type === 'hybrid_mode_v1';
+    }
     function expandedScriptDialogs() {
         if (!isLocalBenchmark()) return scriptData.dialogs || [];
         if (scriptData.evaluation.type === 'local_quality_benchmark_v1') {
@@ -2513,6 +2585,7 @@
                 }
                 let last = null;
                 const stats = {};
+                const hybridTurns = [];
                 for (let messageIndex = 0; messageIndex < (dialog.messages || []).length; messageIndex++) {
                     if (abortRequested) break;
                     const message = dialog.messages[messageIndex];
@@ -2521,6 +2594,13 @@
                         const measured = await executeBenchmarkTurn(message, overrides);
                         last = measured.result; benchmarkRun.turns.push(measured.turn);
                     } else last = await executeTurn(typeof message === 'string' ? message : message.text, overrides);
+                    if (isHybridEvaluation()) hybridTurns.push({
+                        text:typeof message === 'string' ? message : message.text,
+                        category:typeof message === 'object' ? message.category || '' : '',
+                        privateExpected:typeof message === 'object' && Boolean(message.privateExpected),
+                        done:last?.done || null, errors:last?.errors || [],
+                        cloudRequests:(last?.llmCalls || []).filter(call => call.provider === 'cloud').map(call => ({request:call.request}))
+                    });
                     overrides.sessionId = sessionId;
                     await waitForScriptResume();
                     if (last?.done?.aborted) { abortRequested = true; break; }
@@ -2541,7 +2621,7 @@
                 }
                 const layers = last?.memory?.layers || {};
                 const facts = last?.memory?.facts || [];
-                lastScriptResults.push({name:dialog.name || 'Диалог', sessionId, stats, layers, facts});
+                lastScriptResults.push({name:dialog.name || 'Диалог', sessionId, stats, layers, facts, turns:hybridTurns});
             }
         } catch (error) {
             setStatus('Скрипт остановлен: ' + error.message, true);
@@ -2607,6 +2687,7 @@
         const reply = normalizeAnalysisText(data.reply);
         const benchmark = scope === 'script' && data.benchmark && data.model === 'deterministic';
         const title = benchmark ? 'Benchmark локальных моделей'
+            : data.hybridSummary ? 'Анализ гибридного режима'
             : 'Анализ ' + (scope === 'script' ? 'скрипта' : 'диалога') + ' · ' + String(data.model || '');
         const el = addMessage('', 'analysis assistant md');
         el.innerHTML = '<strong>' + escapeHtml(title) + '</strong><div class="analysis-content"></div>'
@@ -2633,14 +2714,16 @@
         throw new Error('Результат анализа не появился. Повторите запрос позже.');
     }
     async function analyze(scope) {
-        const hasScriptResults = isLocalBenchmark() ? Boolean(lastScriptBenchmark?.runs.length) : scriptDialogIds.length > 0;
+        const hasScriptResults = isLocalBenchmark() ? Boolean(lastScriptBenchmark?.runs.length)
+            : isHybridEvaluation() ? Boolean(lastScriptResults.length) : scriptDialogIds.length > 0;
         if (busy || (scope === 'dialog' && !sessionId) || (scope === 'script' && !hasScriptResults)) return;
-        setBusy(true, false); $('typingText').textContent = isLocalBenchmark() ? 'Формирование таблицы аппаратных замеров…' : 'Анализ моделью ' + $('analysisModel').value + '…';
+        setBusy(true, false); $('typingText').textContent = isLocalBenchmark() ? 'Формирование таблицы аппаратных замеров…'
+            : isHybridEvaluation() ? 'Формирование отчёта гибридного режима…' : 'Анализ моделью ' + $('analysisModel').value + '…';
         const requestId = crypto.randomUUID();
         try {
             let data;
             try {
-                const response = await fetch('/api/v2/agent/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({requestId, dialogId:sessionId, dialogIds:scope === 'script' ? scriptDialogIds : undefined, script:scope === 'script' ? scriptData : undefined, benchmark:scope === 'script' ? lastScriptBenchmark : undefined, model:$('analysisModel').value, scope})});
+                const response = await fetch('/api/v2/agent/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({requestId, dialogId:sessionId, dialogIds:scope === 'script' ? scriptDialogIds : undefined, script:scope === 'script' ? scriptData : undefined, scriptResults:scope === 'script' ? lastScriptResults : undefined, benchmark:scope === 'script' ? lastScriptBenchmark : undefined, model:$('analysisModel').value, scope})});
                 data = await response.json(); if (!response.ok) throw new Error(data.error || 'Analysis failed');
             } catch (error) {
                 if (error.message !== 'Failed to fetch') throw error;
@@ -3093,7 +3176,8 @@
         catch { setStatus('Некорректный скрипт: нужен объект с массивом dialogs.', true); }
     };
     for (const id of ['mainModel','analysisModel','hybridEnabled','hybridLocalModel','hybridCloudModel','hybridCloudEnabled','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragMode','ragSearchType','ragPreFilterTopK','ragTopK','ragMinScore','ragSufficiencyEnabled','ragSufficiencyThreshold','ragMaxTokens','ragMaxPerDocument','ragNeighborWindow','ragParentContext']) $(id).addEventListener('change', saveSettings);
-    $('mainModel').addEventListener('change', () => { renderModelRuntimeInfo(); renderLoadConfig(); });
+    $('mainModel').addEventListener('change', () => { renderModelRuntimeInfo(); renderLoadConfig(); resetActiveModel(); });
+    for (const id of ['hybridEnabled','hybridLocalModel','hybridCloudModel','hybridCloudEnabled']) $(id).addEventListener('change', resetActiveModel);
     $('lmSettingsModel').addEventListener('change', () => renderLoadConfig($('lmSettingsModel').value));
     for (const id of ['lmContextLength','lmEvalBatchSize','lmFlashAttention','lmOffloadKvCache','lmReloadOnMismatch',...lmGenerationFieldIds]) $(id).addEventListener('change', saveLoadConfig);
     $('lmLoopDetection').addEventListener('change', () => $('lmLoopRepeatThreshold').disabled = !$('lmLoopDetection').checked);
@@ -3164,7 +3248,7 @@
                 if (saved.compression === 'sticky') { $('compression').value = 'lastN'; $('stickyFacts').checked = true; }
             }
         } catch { /* defaults */ }
-        updateCompressionUi(); renderModelRuntimeInfo(); renderLoadConfig();
+        updateCompressionUi(); renderModelRuntimeInfo(); renderLoadConfig(); renderActiveModel();
         await Promise.all([loadProfiles(localStorage.getItem('agentV2ProfileId') || ''), loadMcpServers()]);
         await refreshLmStudioStatus(true);
         restoreScriptResults();

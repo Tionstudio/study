@@ -1133,6 +1133,16 @@ public class AgentV2Controller {
                 sendJson(exchange, 200, response.toString());
                 return;
             }
+            if ("script".equals(scope) && "hybrid_mode_v1".equals(
+                    body.path("script").path("evaluation").path("type").asText())) {
+                ObjectNode response = HybridModeReporter.evaluate(body.path("script"), body.path("scriptResults"));
+                response.put("requestId", requestId);
+                response.put("scope", scope);
+                for (String dialogId : dialogIds) store.appendEntry(dialogId, "analysis_result", response.toString());
+                resultSaved = true;
+                sendJson(exchange, 200, response.toString());
+                return;
+            }
             if (dialogIds.isEmpty()) {
                 sendJson(exchange, 400, errorJson("No dialogs selected for analysis."));
                 return;
