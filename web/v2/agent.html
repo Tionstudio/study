@@ -1087,7 +1087,8 @@
         $('lmMemoryInfo').title = 'Память процессов показывается суммарно для LM Studio, а не для отдельной модели.';
     }
     function localModelMeta(model) {
-        const parts = [model.model, model.state === 'loaded' ? 'загружена' : 'не загружена'];
+        const parts = [model.model, model.state === 'loaded' ? 'загружена' : model.state === 'unavailable' ? 'недоступна' : 'не загружена'];
+        if (model.error) parts.push(model.error);
         if (model.quantization) parts.push(model.quantization);
         if (model.loadedContextLength) parts.push('контекст ' + Number(model.loadedContextLength).toLocaleString('ru-RU'));
         if (model.maxContextLength) parts.push('максимум ' + Number(model.maxContextLength).toLocaleString('ru-RU'));

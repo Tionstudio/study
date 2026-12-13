@@ -44,6 +44,38 @@ public final class LmStudioControllerSmokeTest {
             server.stop(0);
         }
         testConfigPersistence();
+        testUnavailableStatus();
+    }
+
+    private static void testUnavailableStatus() throws Exception {
+        HttpServer brokenStudio = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        brokenStudio.createContext("/", exchange -> {
+            byte[] html = "<html><body>Internal Server Error</body></html>".getBytes();
+            exchange.sendResponseHeaders(500, html.length);
+            exchange.getResponseBody().write(html);
+            exchange.close();
+        });
+        brokenStudio.start();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String studioUrl = "http://127.0.0.1:" + brokenStudio.getAddress().getPort() + "/v1";
+        List<AppConfig.ModelConfig> models = List.of(new AppConfig.ModelConfig(
+                "broken", "test/broken", "", studioUrl, null, null, null));
+        new LmStudioController(models, Path.of("target", "lm-studio-unavailable-test.json")).register(server);
+        server.start();
+        try {
+            JsonNode status = request("http://127.0.0.1:" + server.getAddress().getPort()
+                    + "/api/lm-studio/status", "GET", null, 200);
+            JsonNode model = status.path("models").get(0);
+            check("unavailable".equals(model.path("state").asText()), "Unavailable model remains in status");
+            check(model.path("loadedInstances").isArray(), "Unavailable model has an empty instance list");
+            check(model.path("error").asText().contains("HTTP 500"), "HTTP error is returned in model details");
+            check(!model.path("error").asText().contains("<html>"), "HTML markup is removed from errors");
+            check(status.path("memory").isObject(), "Memory remains available during an LM Studio outage");
+        } finally {
+            server.stop(0);
+            brokenStudio.stop(0);
+        }
+        System.out.println("LM Studio unavailable status: OK");
     }
 
     private static void testConfigPersistence() throws Exception {
@@ -57,11 +89,12 @@ public final class LmStudioControllerSmokeTest {
         server.start();
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
         try {
+            String generation = ",\"maxTokens\":2048,\"temperature\":0.2,\"topP\":0.9,\"repeatPenalty\":1.1,\"loopRepeatThreshold\":5";
             JsonNode a = request(base + "/api/lm-studio/config", "PUT",
-                    "{\"modelId\":\"local-a\",\"contextLength\":16384,\"evalBatchSize\":256,\"flashAttention\":false,\"offloadKvCacheToGpu\":false,\"reloadOnMismatch\":true}", 200);
+                    "{\"modelId\":\"local-a\",\"contextLength\":16384,\"evalBatchSize\":256,\"flashAttention\":false,\"offloadKvCacheToGpu\":false,\"reloadOnMismatch\":true" + generation + "}", 200);
             check(a.path("loadConfig").path("contextLength").asInt() == 16384, "Model A context is saved");
             JsonNode b = request(base + "/api/lm-studio/config", "PUT",
-                    "{\"modelId\":\"local-b\",\"contextLength\":4096,\"evalBatchSize\":512,\"flashAttention\":true,\"offloadKvCacheToGpu\":true,\"reloadOnMismatch\":false}", 200);
+                    "{\"modelId\":\"local-b\",\"contextLength\":4096,\"evalBatchSize\":512,\"flashAttention\":true,\"offloadKvCacheToGpu\":true,\"reloadOnMismatch\":false" + generation + "}", 200);
             check(b.path("loadConfig").path("contextLength").asInt() == 4096, "Model B has independent settings");
             JsonNode all = request(base + "/api/lm-studio/config", "GET", null, 200);
             check(all.path("configs").path("local-a").path("contextLength").asInt() == 16384

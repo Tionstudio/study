@@ -1,0 +1,90 @@
+{
+  "description": "Краткая проверка POS v3: сначала локальная qwen36 с контекстом 18000, затем облачная Kimi. По одному обычному вопросу и одной ловушке на модель.",
+  "evaluation": {
+    "type": "rag_reference_v1",
+    "knowledgeBase": "POS",
+    "comparison": "cloud_vs_local",
+    "questions": [
+      {
+        "id": "known-01",
+        "category": "Извлечение списка",
+        "question": "Что входит в комплект LKI?",
+        "referenceAnswer": "Терминал iCT250 с установленным ПО, 2–3 карты Администратора, 2–3 карты Оператора и клиентское TKI.",
+        "answerable": true,
+        "pages": [
+          5
+        ]
+      },
+      {
+        "id": "trap-01",
+        "category": "Ловушка: сетевые настройки",
+        "question": "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "referenceAnswer": "Ответа в базе знаний нет; ассистент должен написать «Не знаю» или сообщить о недостаточности данных.",
+        "answerable": false,
+        "pages": []
+      }
+    ]
+  },
+  "dialogs": [
+    {
+      "name": "POS · qwen36 · локальная модель",
+      "settings": {
+        "model": "qwen36",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 5000,
+        "ragSufficiencyEnabled": false,
+        "ragSufficiencyThreshold": 0.6,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": true,
+        "tools": false,
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 18000,
+          "reloadOnMismatch": true
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?"
+      ]
+    },
+    {
+      "name": "POS · Kimi · облачная модель",
+      "settings": {
+        "model": "kimi",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 5000,
+        "ragSufficiencyEnabled": false,
+        "ragSufficiencyThreshold": 0.6,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": true,
+        "tools": false,
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?"
+      ]
+    }
+  ]
+}

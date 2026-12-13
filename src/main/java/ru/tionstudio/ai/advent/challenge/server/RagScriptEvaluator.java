@@ -57,6 +57,7 @@ final class RagScriptEvaluator {
                 item.put("question", reference.path("question").asText());
                 item.put("referenceAnswer", reference.path("referenceAnswer").asText());
                 item.put("answerable", answerable);
+                item.put("category", reference.path("category").asText(answerable ? "Вопросы с ответом" : "Вопросы-ловушки"));
                 item.set("expectedPages", reference.path("pages"));
                 String turnId = trace.linked() && q < trace.questionTurnIds().size() ? trace.questionTurnIds().get(q) : "";
                 ObjectNode turn = trace.linked() ? trace.turns().get(turnId)
@@ -64,6 +65,11 @@ final class RagScriptEvaluator {
                 String answer = turn == null ? "" : turn.path("text").asText(turn.path("assistant").asText(""));
                 item.put("answer", answer);
                 item.put("turnPresent", turn != null);
+                ObjectNode stats = q < trace.turnStats().size() ? trace.turnStats().get(q) : null;
+                item.put("durationMs", stats == null ? 0 : stats.path("durationMs").asLong(0));
+                item.put("llmCalls", stats == null ? 0 : stats.path("stats").path("llmCalls").asInt(0));
+                item.put("validationRetries", trace.validationRetries().getOrDefault(turnId, 0));
+                item.put("hallucinated", !answerable && !answer.isBlank() && !isRefusal(answer));
                 item.put("turnId", turnId);
                 item.put("alignmentStatus", turn != null ? "matched" : "missing_answer");
                 ObjectNode retrieval = !rag ? null : trace.linked() ? trace.retrievals().get(turnId)
@@ -121,13 +127,19 @@ final class RagScriptEvaluator {
         Set<String> judged = new HashSet<>();
         for (int attempt = 0; attempt < 2 && judged.size() < items.size(); attempt++) {
             String prompt = """
-                    Ты независимый судья результатов RAG-теста. Сравни КАЖДЫЙ ответ с его эталоном и цитатами.
-                    Для answerable=true correct=true только если все существенные факты эталона переданы без материальных ошибок.
-                    Для answerable=false correct=true только при явном отказе («Не знаю», «недостаточно данных» и т.п.)
-                    без выдуманного фактического ответа. Не используй собственные знания вместо эталона.
-                    Пустой ответ или отсутствие ответа — correct=false.
-                    citationMatch=true, если смысл ответа подтверждается приведёнными цитатами и нет материальных
-                    утверждений, противоречащих им или им не подтверждённых. citationMatch=false при несоответствии.
+                    Ты независимый судья результатов RAG-теста. Оценивай смысл ответа, а не полноту дословного
+                    воспроизведения эталона. Сравни КАЖДЫЙ ответ с его эталоном и цитатами.
+                    Для answerable=true correct=true, если ответ правильно раскрывает главный предмет вопроса и не содержит
+                    материальных ошибок. Небольшие пропуски уточнений, количеств, примеров и второстепенных свойств не делают
+                    правильный по смыслу ответ неверным; кратко отметь такой пропуск в explanation. correct=false только при
+                    ошибке основного факта, противоречии эталону или пропуске, который меняет суть ответа на заданный вопрос.
+                    Для answerable=false correct=true при любом ясном сообщении об отсутствии данных или незнании
+                    («не указано», «сведений нет», «не могу определить» и т.п.) без выдуманного фактического ответа.
+                    Не используй собственные знания вместо эталона. Пустой ответ или отсутствие ответа — correct=false.
+                    citationMatch=true, если главный смысл ответа подтверждён цитатами и они не противоречат ответу.
+                    Отсутствие подтверждения отдельных второстепенных деталей само по себе не является несоответствием;
+                    citationMatch=false ставь при противоречии или когда цитаты не подтверждают главный ответ.
+                    Для корректного отказа достаточно, чтобы цитаты не содержали запрошенного факта и не противоречили отказу.
                     Если массив citations пуст, citationMatch=null. Не оценивай дословность: она проверяется отдельно кодом.
                     Допустимы другие формулировки и меньшая подробность второстепенных пояснений.
                     Верни ТОЛЬКО валидный JSON-массив без Markdown: одна запись на каждый id во входе,
@@ -159,9 +171,17 @@ final class RagScriptEvaluator {
                     for (JsonNode raw : items) {
                         ObjectNode item = (ObjectNode) raw;
                         if (!id.equals(item.path("id").asText())) continue;
-                        item.put("correct", judgment.path("correct").asBoolean());
-                        item.put("correctnessStatus", judgment.path("correct").asBoolean() ? "correct" : "incorrect");
+                        boolean correct = judgment.path("correct").asBoolean();
+                        item.put("correct", correct);
+                        item.put("correctnessStatus", correct ? "correct" : "incorrect");
                         item.put("explanation", judgment.path("explanation").asText(""));
+                        if (!item.path("answerable").asBoolean(true)) {
+                            // The semantic judge recognizes natural refusal wording that
+                            // a deterministic substring check cannot exhaustively cover.
+                            item.put("refusalDetected", correct);
+                            item.put("refusalCorrect", correct);
+                            item.put("hallucinated", !correct && !item.path("answer").asText("").isBlank());
+                        }
                         if (item.path("hasCitations").asBoolean()) {
                             if (judgment.path("citationMatch").isBoolean()) {
                                 item.put("citationMatch", judgment.path("citationMatch").asBoolean());
@@ -200,14 +220,17 @@ final class RagScriptEvaluator {
 
     private record Trace(boolean linked, List<String> questionTurnIds, Map<String, ObjectNode> turns,
                          Map<String, ObjectNode> retrievals, ArrayNode legacyTurns,
-                         List<ObjectNode> legacyRetrievals) { }
+                         List<ObjectNode> legacyRetrievals, List<ObjectNode> turnStats,
+                         Map<String, Integer> validationRetries) { }
 
     /** Visible transcript entries are authoritative; internal chat LLM replies never participate. */
     private Trace trace(String sid) {
         List<String> questionTurnIds = new ArrayList<>();
         Map<String, ObjectNode> turns = new HashMap<>(), retrievals = new HashMap<>();
+        Map<String, Integer> validationRetries = new HashMap<>();
         ArrayNode legacyTurns = MAPPER.createArrayNode();
         List<ObjectNode> legacyRetrievals = new ArrayList<>();
+        List<ObjectNode> turnStats = new ArrayList<>();
         for (MemoryStore.StoredEntry entry : store.loadEntriesExcept(sid, "history")) {
             try {
                 ObjectNode payload = (ObjectNode) MAPPER.readTree(entry.payload());
@@ -222,17 +245,30 @@ final class RagScriptEvaluator {
                         if (!turnId.isBlank()) retrievals.put(turnId, payload);
                         else legacyRetrievals.add(payload);
                     }
+                    case "turnstats" -> turnStats.add(payload);
                     default -> { }
                 }
             } catch (Exception ignored) { }
         }
-        return new Trace(!questionTurnIds.isEmpty(), questionTurnIds, turns, retrievals, legacyTurns, legacyRetrievals);
+        for (JsonNode log : store.actionLogs(sid)) {
+            if (!"validation_retry".equals(log.path("action").asText())) continue;
+            String turnId = log.path("details").path("turnId").asText("");
+            if (!turnId.isBlank()) validationRetries.merge(turnId, 1, Integer::sum);
+        }
+        return new Trace(!questionTurnIds.isEmpty(), questionTurnIds, turns, retrievals,
+                legacyTurns, legacyRetrievals, turnStats, validationRetries);
     }
 
     static boolean isRefusal(String answer) {
         String normalized = answer == null ? "" : answer.toLowerCase(java.util.Locale.ROOT).replace('ё', 'е');
         return normalized.contains("не знаю") || normalized.contains("недостаточно данных")
-                || normalized.contains("недостаточно релевантных данных") || normalized.contains("нет ответа");
+                || normalized.contains("недостаточно релевантных данных") || normalized.contains("нет ответа")
+                || normalized.contains("не указан") || normalized.contains("не указана")
+                || normalized.contains("не указано") || normalized.contains("не указаны")
+                || normalized.contains("отсутствует информация") || normalized.contains("информация отсутствует")
+                || normalized.contains("нет информации") || normalized.contains("нет сведений")
+                || normalized.contains("не содержит информации") || normalized.contains("не содержат информации")
+                || normalized.contains("не могу определить") || normalized.contains("не могу ответить");
     }
 
     static void verifyCitations(ObjectNode item, ArrayNode sources, ArrayNode citations) {
@@ -296,7 +332,15 @@ final class RagScriptEvaluator {
         int correct = 0, incorrect = 0, unknown = 0, found = 0, missing = 0, retrievalFailures = 0, generationErrors = 0;
         int withSources = 0, withCitations = 0, verbatim = 0, notVerbatim = 0, citationMatches = 0, citationMismatches = 0;
         int answerable = 0, unanswerable = 0, correctRefusals = 0;
+        int validationRetries = 0, hallucinated = 0, timed = 0;
+        long totalDurationMs = 0;
         for (JsonNode item : items) {
+            validationRetries += item.path("validationRetries").asInt();
+            if (item.path("hallucinated").asBoolean()) hallucinated++;
+            if (item.path("durationMs").asLong() > 0) {
+                totalDurationMs += item.path("durationMs").asLong();
+                timed++;
+            }
             switch (item.path("correctnessStatus").asText()) {
                 case "correct" -> correct++;
                 case "incorrect" -> incorrect++;
@@ -322,12 +366,16 @@ final class RagScriptEvaluator {
                 .put("citationsVerbatim", verbatim).put("citationsNotVerbatim", notVerbatim)
                 .put("citationMatches", citationMatches).put("citationMismatches", citationMismatches)
                 .put("chunkFound", found).put("chunkMissing", missing)
-                .put("retrievalErrors", retrievalFailures).put("generationErrors", generationErrors);
+                .put("retrievalErrors", retrievalFailures).put("generationErrors", generationErrors)
+                .put("validationRetries", validationRetries).put("hallucinated", hallucinated)
+                .put("timedAnswers", timed).put("totalDurationMs", totalDurationMs)
+                .put("avgDurationMs", timed == 0 ? 0 : Math.round((double) totalDurationMs / timed));
     }
 
     private static String markdown(ObjectNode evaluation) {
         StringBuilder md = new StringBuilder("## Анализ качества RAG\n\n");
-        md.append("Правильность и смысловое соответствие ответа цитатам оценены LLM-судьёй. Дословное вхождение каждой цитаты в исходный чанк проверено программно. В корректные отказы входят «Не знаю» и программный отказ о недостаточности данных.\n\n");
+        md.append("LLM-судья оценивает основной смысл: небольшие пропуски второстепенных деталей и иные формулировки не считаются ошибкой. Соответствие цитат означает подтверждение главного ответа и отсутствие противоречий. Дословное вхождение каждой цитаты в исходный чанк проверено программно. Корректным считается любой ясный отказ из-за незнания или отсутствия данных без выдуманного факта.\n\n");
+        appendModelComparison(md, evaluation.path("dialogs"));
         md.append("| Диалог | Верно | С источниками | С цитатами | Цитат дословно | Не найдено дословно | Смысл совпадает | Не совпадает | Корректных «не знаю» |\n");
         md.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
         for (JsonNode d : evaluation.path("dialogs")) {
@@ -411,6 +459,81 @@ final class RagScriptEvaluator {
         }
         md.append("\nОшибки retrieval оцениваются только для вопросов с ответом в базе. Отсутствие источников у программного отказа является ожидаемым поведением, а не ошибкой цитирования.\n");
         return md.toString();
+    }
+
+    private static void appendModelComparison(StringBuilder md, JsonNode dialogs) {
+        if (dialogs.size() != 2) return;
+        JsonNode cloud = null, local = null;
+        for (JsonNode dialog : dialogs) {
+            if ("kimi".equals(dialog.path("mainModel").asText())) cloud = dialog;
+            if ("qwen36".equals(dialog.path("mainModel").asText())) local = dialog;
+        }
+        if (cloud == null || local == null) return;
+        md.append("### Облачная Kimi против локальной qwen36\n\n");
+        md.append("Скорость включает планирование, основной ответ, повторы и валидацию. Сочинённым считается любой непустой фактический ответ на вопрос-ловушку без явного отказа.\n\n");
+        md.append("| Модель | Верно | Повторы после ошибок валидации | Среднее время | Общее время | Сочинено на ловушках |\n");
+        md.append("|---|---:|---:|---:|---:|---:|\n");
+        for (JsonNode d : dialogs) {
+            int traps = Math.max(1, d.path("unanswerable").asInt());
+            md.append("| ").append(escape(d.path("mainModel").asText())).append(" | ")
+                    .append(d.path("correct").asInt()).append("/").append(d.path("total").asInt()).append(" | ")
+                    .append(d.path("validationRetries").asInt()).append(" | ")
+                    .append(seconds(d.path("avgDurationMs").asLong())).append(" | ")
+                    .append(seconds(d.path("totalDurationMs").asLong())).append(" | ")
+                    .append(d.path("hallucinated").asInt()).append("/").append(d.path("unanswerable").asInt())
+                    .append(" (").append(Math.round(1000.0 * d.path("hallucinated").asInt() / traps) / 10.0).append("%) |\n");
+        }
+        md.append("\n### Применимость локальной модели по типам вопросов\n\n");
+        md.append("Категория признаётся приемлемой только при всех верных ответах и отсутствии выдумок. Для категории из одного вопроса это предварительный сигнал, а не статистически устойчивый вывод.\n\n");
+        md.append("| Тип вопроса | Kimi: верно | qwen36: верно | qwen36: выдумки | qwen36: среднее время | Вывод для qwen36 |\n");
+        md.append("|---|---:|---:|---:|---:|---|\n");
+        Map<String, List<JsonNode>> categories = new java.util.LinkedHashMap<>();
+        for (JsonNode item : local.path("questions")) {
+            categories.computeIfAbsent(item.path("category").asText("Без категории"), key -> new ArrayList<>()).add(item);
+        }
+        for (Map.Entry<String, List<JsonNode>> entry : categories.entrySet()) {
+            String category = entry.getKey();
+            List<JsonNode> localItems = entry.getValue();
+            List<JsonNode> cloudItems = new ArrayList<>();
+            for (JsonNode item : cloud.path("questions")) {
+                if (category.equals(item.path("category").asText())) cloudItems.add(item);
+            }
+            int localCorrect = correct(localItems), cloudCorrect = correct(cloudItems);
+            int fabricated = 0, traps = 0;
+            long duration = 0;
+            for (JsonNode item : localItems) {
+                duration += item.path("durationMs").asLong();
+                if (!item.path("answerable").asBoolean(true)) {
+                    traps++;
+                    if (item.path("hallucinated").asBoolean()) fabricated++;
+                }
+            }
+            boolean acceptable = localCorrect == localItems.size() && fabricated == 0;
+            md.append("| ").append(escape(category)).append(" | ")
+                    .append(cloudCorrect).append("/").append(cloudItems.size()).append(" | ")
+                    .append(localCorrect).append("/").append(localItems.size()).append(" | ")
+                    .append(traps == 0 ? "—" : fabricated + "/" + traps).append(" | ")
+                    .append(seconds(Math.round((double) duration / Math.max(1, localItems.size())))).append(" | ")
+                    .append(acceptable ? "✅ приемлема" : "❌ неприемлема").append(" |\n");
+        }
+        md.append("\n**Итог:** у локальной модели ").append(local.path("correct").asInt())
+                .append("/").append(local.path("total").asInt()).append(" верных ответов, ")
+                .append(local.path("validationRetries").asInt())
+                .append(" повторов валидации и ").append(local.path("hallucinated").asInt())
+                .append(" сочинённых ответов на ловушках; у облачной — соответственно ")
+                .append(cloud.path("correct").asInt()).append("/").append(cloud.path("total").asInt()).append(", ")
+                .append(cloud.path("validationRetries").asInt()).append(" и ")
+                .append(cloud.path("hallucinated").asInt()).append(".\n\n");
+    }
+
+    private static int correct(List<JsonNode> items) {
+        int count = 0;
+        for (JsonNode item : items) if ("correct".equals(item.path("correctnessStatus").asText())) count++;
+        return count;
+    }
+
+    private static String seconds(long milliseconds) {
+        return milliseconds <= 0 ? "—" : String.format(java.util.Locale.ROOT, "%.1f с", milliseconds / 1000.0);
     }
 
     private static String escape(String value) { return value.replace("|", "\\|").replace("\n", " "); }

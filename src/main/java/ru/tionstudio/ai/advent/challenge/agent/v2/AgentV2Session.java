@@ -1130,8 +1130,11 @@ public class AgentV2Session {
                                 + ": reply truncated by token limit (finish_reason=length)");
                     }
                     ObjectNode progressState = dialogStore.taskState(id);
+                    // RAG only supplies evidence; it does not make a one-step answer
+                    // a multi-step tool workflow. Accept the textual answer directly,
+                    // including a grounded refusal, and attach its sources below.
                     if (progressState != null && !toolsEnabled && mcpServerIds.isEmpty()
-                            && "off".equals(ragMode) && dialogStore.invariants(true).isEmpty()) {
+                            && dialogStore.invariants(true).isEmpty()) {
                         TaskStateMachine.SimpleCompletion simple = TaskStateMachine.completeSimpleSingleStep(
                                 progressState, finalReply);
                         if (simple.completed()) {
@@ -1236,6 +1239,10 @@ public class AgentV2Session {
                     if (!afterValidation.allowed()) throw new IllegalStateException(afterValidation.reason());
                     listener.on("task_state", afterValidation.state());
                     if (!passed && validationAttempts < 2 && !aborted) {
+                        dialogStore.logAction(id, "validation_retry", MAPPER.createObjectNode()
+                                .put("turnId", currentTurnId)
+                                .put("attempt", validationAttempts)
+                                .put("feedback", validation.path("feedback").asText("")).toString());
                         String feedback = "[валидация не пройдена]: "
                                 + validation.path("feedback").asText("Исправь ответ и повтори.")
                                 + " Не выдавай тот же ответ без исправлений.";

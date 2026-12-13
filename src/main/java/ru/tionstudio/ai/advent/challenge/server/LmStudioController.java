@@ -72,9 +72,8 @@ public final class LmStudioController {
 
     /**
      * Resolves the actual loaded context for the selected local model. Before
-     * loading, the persisted per-model load setting is the safest upper bound.
-     * A LM Studio outage never prevents a request: static configuration remains
-     * the fallback.
+     * loading, the static limit and persisted per-model setting form a safe
+     * fallback. A LM Studio outage never prevents a request.
      */
     public int effectiveContextWindow(String modelId, Integer configuredWindow) {
         AppConfig.ModelConfig config = configs.get(modelId);
@@ -86,10 +85,12 @@ public final class LmStudioController {
             ObjectNode status = normalizeModel(config, fetchModels(root(config)));
             int loaded = status.path("loadedContextLength").asInt(0);
             if (loaded > 0) {
-                int effective = fallback > 0 ? Math.min(fallback, loaded) : loaded;
+                // The actual LM Studio instance is authoritative. In particular,
+                // a script may temporarily load a context different from both
+                // the static model limit and the persisted interactive default.
                 LOG.info("LM Studio context budget: model=" + modelId + ", loaded=" + loaded
-                        + ", configured=" + configuredWindow + ", effective=" + effective);
-                return effective;
+                        + ", configured=" + configuredWindow + ", saved=" + saved + ", effective=" + loaded);
+                return loaded;
             }
         } catch (Exception e) {
             LOG.fine("Cannot resolve loaded context for " + modelId + ": " + safeMessage(e));
@@ -132,14 +133,26 @@ public final class LmStudioController {
         ObjectNode result = MAPPER.createObjectNode();
         ArrayNode models = result.putArray("models");
         Map<String, JsonNode> cache = new LinkedHashMap<>();
+        Map<String, String> failures = new LinkedHashMap<>();
         for (AppConfig.ModelConfig config : configs.values()) {
             String root = root(config);
             JsonNode response = cache.get(root);
-            if (response == null) {
-                response = fetchModels(root);
-                cache.put(root, response);
+            if (response == null && !failures.containsKey(root)) {
+                try {
+                    response = fetchModels(root);
+                    cache.put(root, response);
+                } catch (IOException | InterruptedException e) {
+                    if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                    failures.put(root, conciseError(e));
+                    response = MAPPER.createObjectNode();
+                }
             }
             ObjectNode model = normalizeModel(config, response);
+            if (failures.containsKey(root)) {
+                model.put("state", "unavailable");
+                model.putArray("loadedInstances");
+                model.put("error", "LM Studio недоступна: " + failures.get(root));
+            }
             model.set("loadConfig", loadConfig(config.id()));
             models.add(model);
         }
@@ -634,6 +647,11 @@ public final class LmStudioController {
 
     private static String safeMessage(Exception e) {
         return e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();
+    }
+
+    private static String conciseError(Exception e) {
+        String text = safeMessage(e).replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").trim();
+        return text.length() <= 300 ? text : text.substring(0, 300) + "…";
     }
 
     private static ObjectNode error(String message) {
