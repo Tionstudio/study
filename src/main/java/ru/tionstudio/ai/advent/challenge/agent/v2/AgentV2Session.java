@@ -98,6 +98,22 @@ public class AgentV2Session {
 
     private final String id;
     private final LlmClient client;
+    private LlmClient hybridLocalClient;
+    private LlmClient hybridCloudClient;
+    private boolean hybridEnabled;
+    private boolean hybridCloudEnabled = true;
+    private int turnLocalCalls;
+    private int turnCloudCalls;
+    private int turnLocalPromptTokens;
+    private int turnLocalCompletionTokens;
+    private int turnCloudPromptTokens;
+    private int turnCloudCompletionTokens;
+    private long turnLocalDurationMs;
+    private long turnCloudDurationMs;
+    private boolean turnFallbackUsed;
+    private boolean turnCloudBlockedPrivate;
+    private String turnRoutingReason = "";
+    private final List<ObjectNode> privacyBlocks = new ArrayList<>();
     private final AgentTools tools;
     private final McpManager mcpManager;
     private final RagSearchService ragSearch;
@@ -207,6 +223,8 @@ public class AgentV2Session {
 
     /** Model context window in tokens (0 = unknown, no fill warnings). */
     private int contextWindow;
+    /** Optional scenario-specific instruction appended to the standard protocol. */
+    private String customSystemPrompt = "";
     /** Highest context-fill warning already shown (0, 1 = 85%, 2 = 95%). */
     private int contextWarnedLevel;
 
@@ -277,12 +295,25 @@ public class AgentV2Session {
         return client.model();
     }
 
+    public void configureHybrid(boolean enabled, LlmClient localClient, LlmClient cloudClient,
+                                boolean cloudEnabled) {
+        hybridEnabled = enabled;
+        hybridLocalClient = enabled ? localClient : null;
+        hybridCloudClient = enabled ? cloudClient : null;
+        hybridCloudEnabled = cloudEnabled;
+    }
+
     public void setGenerationConfig(JsonNode config) {
         generationConfig = config == null || !config.isObject() ? null : config.deepCopy();
     }
 
+    public void setCustomSystemPrompt(String prompt) {
+        customSystemPrompt = prompt == null ? "" : prompt.trim();
+    }
+
     private String systemPrompt() {
         String prompt = AgentProtocol.systemPrompt(toolsEnabled);
+        if (!customSystemPrompt.isEmpty()) prompt += "\n\n[ДОПОЛНИТЕЛЬНЫЕ ИНСТРУКЦИИ СЦЕНАРИЯ]\n" + customSystemPrompt;
         if (!mcpServerIds.isEmpty()) prompt += AgentProtocol.mcpPrompt(mcpServerIds);
         if ("tool".equals(ragMode)) prompt += AgentProtocol.ragPrompt();
         if (scheduledRun) prompt += """
@@ -324,6 +355,15 @@ public class AgentV2Session {
         root.put("historyMessages", history.size());
         root.put("compression", compression);
         root.put("stickyFacts", stickyFacts);
+        ObjectNode hybrid = root.putObject("hybrid");
+        hybrid.put("enabled", hybridEnabled);
+        hybrid.put("cloudEnabled", hybridCloudEnabled);
+        hybrid.put("localModel", hybridLocalClient == null ? "" : hybridLocalClient.model());
+        hybrid.put("cloudModel", hybridCloudClient == null ? "" : hybridCloudClient.model());
+        ArrayNode blocks = hybrid.putArray("privacyBlocks");
+        synchronized (privacyBlocks) {
+            for (ObjectNode block : privacyBlocks) blocks.add(block.deepCopy());
+        }
         root.set("layers", lastLayerStats == null ? MAPPER.createObjectNode() : lastLayerStats);
         return root;
     }
@@ -719,6 +759,13 @@ public class AgentV2Session {
         currentEvidence = RagEvidence.empty();
         turnStartNanos = System.nanoTime();
         lastPromptTokens = -1;
+        turnLocalCalls = turnCloudCalls = 0;
+        turnLocalPromptTokens = turnLocalCompletionTokens = 0;
+        turnCloudPromptTokens = turnCloudCompletionTokens = 0;
+        turnLocalDurationMs = turnCloudDurationMs = 0;
+        turnFallbackUsed = false;
+        turnCloudBlockedPrivate = false;
+        turnRoutingReason = "";
         turnMcpCalls.set(0);
         turnMcpErrors.set(0);
         turnMcpCallsByServer.clear();
@@ -1545,20 +1592,95 @@ public class AgentV2Session {
         return callLlm(messages, listener, streamTokens, streamTokens ? "chat" : "service");
     }
 
-    /** One logged LLM call; the request JSON contains exactly the assembled messages. */
+    /** Routes hybrid calls locally first; cloud is an explicitly guarded second pass. */
     private LlmClient.ChatResult callLlm(List<LlmClient.Message> messages, Listener listener,
                                          boolean streamTokens, String kind) throws IOException {
-        return callLlm(messages, listener, streamTokens, kind, false);
+        if (!hybridEnabled || hybridLocalClient == null) {
+            return callLlmUsing(client, "standard", messages, listener, streamTokens, kind, false);
+        }
+        LlmClient.ChatResult local = callLlmUsing(hybridLocalClient, "local", messages, listener,
+                false, kind, false);
+        if (local == null || aborted) return null;
+        boolean complex = isComplexRequest(messages);
+        boolean valid = usableLocalResult(local, kind);
+        if (!complex && valid) {
+            turnRoutingReason = "local_accepted";
+            return local;
+        }
+        turnRoutingReason = complex ? "complex_task" : "local_validation_failed";
+        PrivacyGuard.Inspection inspection = PrivacyGuard.inspect(messages);
+        if (inspection.privateData()) {
+            recordPrivacyBlock(inspection, kind, listener);
+            if (valid) {
+                emitHybridNote(listener, "Запрос содержит приватные данные. Облачная проверка запрещена; возвращён только локальный ответ.");
+                return local;
+            }
+            emitError(listener, "Локальная модель не вернула пригодный ответ. Облачный fallback запрещён: контекст содержит приватные данные.");
+            return null;
+        }
+        if (!hybridCloudEnabled || hybridCloudClient == null) {
+            emitHybridNote(listener, "Облачная модель отключена или недоступна; используется локальный ответ без облачной проверки.");
+            return valid ? local : null;
+        }
+        turnFallbackUsed = true;
+        emitHybridNote(listener, complex
+                ? "Сложная неприватная задача: выполняется облачная проверка локального ответа."
+                : "Локальный ответ не прошёл кодовую проверку. Повторяю запрос в облачной модели.");
+        LlmClient.ChatResult cloud = callLlmUsing(hybridCloudClient, "cloud", messages, listener,
+                streamTokens, kind, false);
+        if (cloud != null) return cloud;
+        return valid ? local : null;
     }
 
-    private LlmClient.ChatResult callLlm(List<LlmClient.Message> messages, Listener listener,
+    private static boolean isComplexRequest(List<LlmClient.Message> messages) {
+        String text = messages.isEmpty() ? "" : messages.get(messages.size() - 1).content();
+        return text.length() > 1800 || text.lines().count() > 30
+                || text.matches("(?is).*\\b(?:архитектур\\w*|оптимизиру\\w*|расслед\\w*|сравни\\w*|проанализиру\\w*|декомпози\\w*)\\b.*");
+    }
+
+    private static boolean usableLocalResult(LlmClient.ChatResult result, String kind) {
+        String reply = result.reply() == null ? "" : result.reply().trim();
+        if (reply.isEmpty() || "length".equals(result.finishReason())) return false;
+        if (reply.matches("(?iu).*(?:не могу ответить|не знаю|недостаточно данных|ошибка запроса).*") && reply.length() < 180) return false;
+        return !"planning".equals(kind) || !AgentProtocol.parsePlanSteps(reply).isEmpty();
+    }
+
+    private void emitHybridNote(Listener listener, String text) throws IOException {
+        ObjectNode note = MAPPER.createObjectNode().put("text", text);
+        listener.on("note", note);
+        emitTranscript("note", note);
+    }
+
+    private void recordPrivacyBlock(PrivacyGuard.Inspection inspection, String kind,
+                                    Listener listener) throws IOException {
+        turnCloudBlockedPrivate = true;
+        ObjectNode block = PrivacyGuard.blockedEvent(inspection, kind,
+                hybridCloudClient == null ? "" : hybridCloudClient.model());
+        synchronized (privacyBlocks) {
+            privacyBlocks.add(block);
+            if (privacyBlocks.size() > 100) privacyBlocks.remove(0);
+        }
+        dialogStore.logAction(id, "cloud_privacy_blocked", block.toString());
+        listener.on("memory", memorySnapshot());
+    }
+
+    private LlmClient.ChatResult callLlmUsing(LlmClient selectedClient, String provider,
+                                         List<LlmClient.Message> messages, Listener listener,
                                          boolean streamTokens, String kind,
                                          boolean loopRecovery) throws IOException {
         long started = System.nanoTime();
+        if ("cloud".equals(provider)) {
+            PrivacyGuard.Inspection inspection = PrivacyGuard.inspect(messages);
+            if (inspection.privateData()) {
+                recordPrivacyBlock(inspection, kind, listener);
+                return null;
+            }
+        }
         LlmClient.ChatOptions options = loopRecovery
                 ? loopRecoveryOptions(streamTokens) : configuredOptions(streamTokens);
         ObjectNode request = MAPPER.createObjectNode();
-        request.put("model", client.model());
+        request.put("model", selectedClient.model());
+        request.put("provider", provider);
         request.put("stream", true);
         if (options.reasoningEffort() != null) request.put("reasoning_effort", options.reasoningEffort());
         if (options.maxTokens() != null) request.put("max_tokens", options.maxTokens());
@@ -1573,42 +1695,28 @@ public class AgentV2Session {
         LlmClient.ChatResult result = null;
         String failure = "";
         try {
-            // A restored/requested pause takes effect before every service or
-            // chat request; no new LLM work starts until the user resumes.
             if (!awaitPauseIfRequested(listener)) return null;
-            // With active invariants the final answer is shown only after the code gate.
             boolean forwardContent = streamTokens && !scheduledRun && dialogStore.invariants(true).isEmpty();
-            // Every LLM attempt owns a fresh visible candidate. If the code gate
-            // rejects it and requests another attempt, the next text must replace
-            // the rejected candidate rather than append to the same chat bubble.
             if ("chat".equals(kind) && !loopRecovery) {
                 listener.on("response_start", MAPPER.createObjectNode());
             }
-            result = client.chatStream(messages, options,
+            result = selectedClient.chatStream(messages, options,
                     token -> {
                         if (!forwardContent) return;
                         ObjectNode json = MAPPER.createObjectNode();
                         json.put("text", token);
-                        try {
-                            listener.on("token", json);
-                        } catch (IOException e) {
-                            throw new UncheckedIOException(e);
-                        }
+                        try { listener.on("token", json); }
+                        catch (IOException e) { throw new UncheckedIOException(e); }
                     },
                     reasoningToken -> {
                         if (!streamTokens) return;
                         ObjectNode json = MAPPER.createObjectNode();
                         json.put("text", reasoningToken);
-                        try {
-                            listener.on("reasoning", json);
-                        } catch (IOException e) {
-                            throw new UncheckedIOException(e);
-                        }
+                        try { listener.on("reasoning", json); }
+                        catch (IOException e) { throw new UncheckedIOException(e); }
                     },
                     conn -> activeLlmConnection = conn,
                     () -> aborted);
-            // Keep the completed result local while paused. After resume the
-            // caller processes it once: no repeated generation or history entry.
             if (!awaitPauseIfRequested(listener)) return null;
             return result;
         } catch (UncheckedIOException e) {
@@ -1617,23 +1725,20 @@ public class AgentV2Session {
             failure = e.getMessage();
             if (aborted) return null;
             dialogStore.logAction(id, "loop_detected", MAPPER.createObjectNode()
-                    .put("model", client.model()).put("kind", kind)
+                    .put("model", selectedClient.model()).put("provider", provider).put("kind", kind)
                     .put("recovery", !loopRecovery).put("error", failure).toString());
             if (loopRecovery) {
                 LOG.warning("Agent session " + id + ": loop recovery also repeated text");
                 emitError(listener, "Безопасный повтор тоже зациклился — ход остановлен. " + failure);
                 return null;
             }
-            ObjectNode note = MAPPER.createObjectNode().put("text",
-                    "Обнаружено зацикливание модели. Повторяю один раз с коротким контекстом и без рассуждений.");
-            listener.on("note", note);
-            emitTranscript("note", note);
+            emitHybridNote(listener, "Обнаружено зацикливание модели. Повторяю один раз с коротким контекстом и без рассуждений.");
             listener.on("loop_recovery", MAPPER.createObjectNode().put("kind", kind));
             LOG.warning("Agent session " + id + ": " + failure + "; starting one minimal recovery request");
-            LlmClient.ChatResult recovered = callLlm(loopRecoveryMessages(messages), listener,
+            LlmClient.ChatResult recovered = callLlmUsing(selectedClient, provider, loopRecoveryMessages(messages), listener,
                     streamTokens, "loop_recovery", true);
             dialogStore.logAction(id, "loop_recovery", MAPPER.createObjectNode()
-                    .put("model", client.model()).put("success", recovered != null)
+                    .put("model", selectedClient.model()).put("provider", provider).put("success", recovered != null)
                     .put("kind", kind).toString());
             return recovered;
         } catch (InterruptedException e) {
@@ -1652,6 +1757,21 @@ public class AgentV2Session {
             return null;
         } finally {
             long durationMs = (System.nanoTime() - started) / 1_000_000;
+            if ("local".equals(provider)) {
+                turnLocalCalls++;
+                turnLocalDurationMs += durationMs;
+                if (result != null) {
+                    turnLocalPromptTokens += result.promptTokens() == null ? 0 : result.promptTokens();
+                    turnLocalCompletionTokens += result.completionTokens() == null ? 0 : result.completionTokens();
+                }
+            } else if ("cloud".equals(provider)) {
+                turnCloudCalls++;
+                turnCloudDurationMs += durationMs;
+                if (result != null) {
+                    turnCloudPromptTokens += result.promptTokens() == null ? 0 : result.promptTokens();
+                    turnCloudCompletionTokens += result.completionTokens() == null ? 0 : result.completionTokens();
+                }
+            }
             ObjectNode usage = usageJson(result);
             ObjectNode layers = "chat".equals(kind) && lastLayerStats != null
                     ? lastLayerStats.deepCopy() : MAPPER.createObjectNode();
@@ -1666,6 +1786,7 @@ public class AgentV2Session {
                 ObjectNode logEvent = MAPPER.createObjectNode();
                 logEvent.put("id", logId);
                 logEvent.put("kind", kind);
+                logEvent.put("provider", provider);
                 logEvent.set("request", request);
                 logEvent.put("response", result != null ? result.reply() : failure);
                 logEvent.put("reasoning", result != null ? result.reasoning() : "");
@@ -1734,6 +1855,7 @@ public class AgentV2Session {
             if (result.totalTokens() != null) usage.put("totalTokens", result.totalTokens());
             if (result.reasoningTokens() != null) usage.put("reasoningTokens", result.reasoningTokens());
             if (result.finishReason() != null) usage.put("finishReason", result.finishReason());
+            if (result.firstTokenMs() != null) usage.put("firstTokenMs", result.firstTokenMs());
         }
         return usage;
     }
@@ -2955,6 +3077,17 @@ public class AgentV2Session {
             }
         }
         stats.put("llmCalls", llmCalls);
+        stats.put("localLlmCalls", turnLocalCalls);
+        stats.put("cloudLlmCalls", turnCloudCalls);
+        stats.put("localPromptTokens", turnLocalPromptTokens);
+        stats.put("localCompletionTokens", turnLocalCompletionTokens);
+        stats.put("cloudPromptTokens", turnCloudPromptTokens);
+        stats.put("cloudCompletionTokens", turnCloudCompletionTokens);
+        stats.put("localDurationMs", turnLocalDurationMs);
+        stats.put("cloudDurationMs", turnCloudDurationMs);
+        stats.put("fallbackUsed", turnFallbackUsed);
+        stats.put("cloudBlockedPrivate", turnCloudBlockedPrivate);
+        stats.put("routingReason", turnRoutingReason);
         stats.put("toolCalls", toolCalls);
         stats.put("mcpCalls", turnMcpCalls.get());
         stats.put("mcpErrors", turnMcpErrors.get());

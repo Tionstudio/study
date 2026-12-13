@@ -115,7 +115,9 @@ final class RagScriptEvaluator {
         response.put("reply", markdown(evaluation));
         response.put("model", client.model());
         response.set("usage", totalUsage);
-        // Do not return full answers, source texts and metadata: the UI renders only the Markdown report.
+        // Machine-readable aggregates let the combined local benchmark compare
+        // quality with RAM and latency; the UI still renders only Markdown.
+        response.set("evaluation", evaluation);
         store.logAction(dialogIds.get(0), "analysis", MAPPER.createObjectNode()
                 .put("model", client.model()).put("scope", "script")
                 .put("type", "rag_reference_v1").set("dialogIds", MAPPER.valueToTree(dialogIds)).toString());

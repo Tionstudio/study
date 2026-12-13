@@ -87,7 +87,8 @@ public class LlmClient {
                              Integer totalTokens,
                              String finishReason,
                              Integer reasoningTokens,
-                             String reasoning) {
+                             String reasoning,
+                             Long firstTokenMs) {
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -291,6 +292,7 @@ public class LlmClient {
         StringBuilder reasoning = new StringBuilder();
         Integer promptTokens = null, completionTokens = null, totalTokens = null, reasoningTokens = null;
         String finishReason = null;
+        Long firstTokenMs = null;
         int chunks = 0;
         int dataEvents = 0;
         String firstDataEvent = "";
@@ -322,6 +324,9 @@ public class LlmClient {
                 JsonNode content = delta.path("content");
                 if (content.isTextual()) {
                     String token = content.asText();
+                    if (!token.isEmpty() && firstTokenMs == null) {
+                        firstTokenMs = (System.nanoTime() - startNanos) / 1_000_000;
+                    }
                     reply.append(token);
                     chunks++;
                     checkRepetition(contentLoop, token, "ответе", response.body());
@@ -335,6 +340,9 @@ public class LlmClient {
                 }
                 if (thinking.isTextual()) {
                     String token = thinking.asText();
+                    if (!token.isEmpty() && firstTokenMs == null) {
+                        firstTokenMs = (System.nanoTime() - startNanos) / 1_000_000;
+                    }
                     reasoning.append(token);
                     checkRepetition(reasoningLoop, token, "рассуждениях", response.body());
                     reasoningConsumer.accept(token);
@@ -365,7 +373,7 @@ public class LlmClient {
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
         ChatResult result = new ChatResult(
                 reply.toString(), promptTokens, completionTokens, totalTokens,
-                finishReason, reasoningTokens, reasoning.toString());
+                finishReason, reasoningTokens, reasoning.toString(), firstTokenMs);
         LOG.info("LLM response: HTTP 200 in " + elapsedMs + " ms, headers=" + timeToHeadersMs + " ms, "
                 + dataEvents + " SSE data events, " + chunks + " content chunks"
                 + ", reply=" + result.reply().length() + " chars"
@@ -422,7 +430,8 @@ public class LlmClient {
                 intOrNull(usage.path("total_tokens"), null),
                 choice.path("finish_reason").isTextual() ? choice.path("finish_reason").asText() : null,
                 intOrNull(usage.path("completion_tokens_details").path("reasoning_tokens"), null),
-                thinking.isTextual() ? thinking.asText() : "");
+                thinking.isTextual() ? thinking.asText() : "",
+                (System.nanoTime() - started) / 1_000_000);
         LOG.info("LLM non-streaming diagnostic response in "
                 + (System.nanoTime() - started) / 1_000_000 + " ms: reply=" + reply.length()
                 + " chars, reasoning=" + result.reasoning().length() + " chars, finish_reason="

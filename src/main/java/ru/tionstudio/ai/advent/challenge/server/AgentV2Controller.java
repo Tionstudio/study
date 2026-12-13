@@ -215,6 +215,7 @@ public class AgentV2Controller {
             session.setContextWindow(contextWindow(client));
             applyGenerationConfig(session, client);
             applySettings(session, json);
+            applyHybridSettings(session, json);
             store.saveDialogSettings(sid, json);
             ObjectNode actionDetails = MAPPER.createObjectNode();
             actionDetails.put("model", client.model());
@@ -261,6 +262,7 @@ public class AgentV2Controller {
 
     private void applySettings(AgentV2Session session, JsonNode json) {
         session.configureRag(json);
+        session.setCustomSystemPrompt(json.path("systemPrompt").asText(""));
         List<String> mcpServerIds = new ArrayList<>();
         for (JsonNode serverId : json.path("mcpServerIds")) {
             if (serverId.isTextual() && !serverId.asText().isBlank()) mcpServerIds.add(serverId.asText());
@@ -282,6 +284,39 @@ public class AgentV2Controller {
                 json.path("tools").asBoolean(false),
                 json.path("stickyFacts").asBoolean(true),
                 mcpServerIds));
+    }
+
+    private void applyHybridSettings(AgentV2Session session, JsonNode json) {
+        boolean enabled = json.path("hybridEnabled").asBoolean(false);
+        if (!enabled) {
+            session.configureHybrid(false, null, null, true);
+            return;
+        }
+        LlmClient local = resolveClient(json.path("hybridLocalModel").asText("qwen36"));
+        LlmClient cloud = resolveClient(json.path("hybridCloudModel").asText("kimi"));
+        if (local == null || !isLocalClient(local)) {
+            throw new IllegalArgumentException("Для гибридного режима выберите доступную локальную модель.");
+        }
+        session.configureHybrid(true, local, cloud, json.path("hybridCloudEnabled").asBoolean(true));
+        // Auxiliary RAG calls bypass the agent loop, so pin them to the local model.
+        // Otherwise a cloud rewrite/filter could leak the question before PrivacyGuard sees it.
+        ObjectNode localRag = json.deepCopy();
+        ObjectNode relevance = localRag.path("relevance").isObject()
+                ? (ObjectNode) localRag.path("relevance") : localRag.putObject("relevance");
+        relevance.put("rewriteModel", json.path("hybridLocalModel").asText("qwen36"));
+        relevance.put("relevanceModel", json.path("hybridLocalModel").asText("qwen36"));
+        localRag.put("rewriteModel", json.path("hybridLocalModel").asText("qwen36"));
+        localRag.put("relevanceModel", json.path("hybridLocalModel").asText("qwen36"));
+        session.configureRag(localRag);
+        session.setContextWindow(contextWindow(local));
+        applyGenerationConfig(session, local);
+    }
+
+    private boolean isLocalClient(LlmClient client) {
+        for (AppConfig.ModelConfig config : modelConfigs) {
+            if (clientsById.get(config.id()) == client) return LmStudioController.isLocal(config);
+        }
+        return false;
     }
 
     private static ObjectNode scheduledSettings(JsonNode stored, ObjectNode task) {
@@ -356,6 +391,7 @@ public class AgentV2Controller {
                 ? store.appendEntry(sid, "scheduled_run", technical.toString()) : -1;
         synchronized (session) {
             applySettings(session, effectiveSettings);
+            applyHybridSettings(session, effectiveSettings);
             session.beginScheduledRun(task.path("autoApproveTools").asBoolean(false),
                     task.path("toolCallLimit").asInt(0), task.path("autoApproveMcp").asBoolean(false),
                     task.path("mcpCallLimit").asInt(0), task.path("useHistory").asBoolean(false),
@@ -1111,6 +1147,45 @@ public class AgentV2Controller {
             LlmClient client = resolveClient(body.path("model").asText(""));
             if (client == null) {
                 sendJson(exchange, 400, errorJson("Unknown analysis model."));
+                return;
+            }
+            if ("script".equals(scope) && "local_quality_benchmark_v1".equals(
+                    body.path("script").path("evaluation").path("type").asText())) {
+                ObjectNode benchmark = body.path("benchmark") instanceof ObjectNode object
+                        ? object.deepCopy() : MAPPER.createObjectNode();
+                benchmark.set("comparisons", body.path("script").path("evaluation").path("comparisons"));
+                ObjectNode qualityScript = body.path("script").deepCopy();
+                ArrayNode qualityDialogs = qualityScript.putArray("dialogs");
+                List<String> qualityDialogIds = new ArrayList<>();
+                for (JsonNode dialog : body.path("script").path("dialogs")) {
+                    String variantId = dialog.path("variant").path("id").asText();
+                    for (JsonNode run : benchmark.path("runs")) {
+                        String dialogId = run.path("sessionId").asText("");
+                        String runId = run.path("id").asText("");
+                        String runLabel = run.path("label").asText("");
+                        String dialogName = dialog.path("name").asText("");
+                        String runModel = run.path("model").asText("");
+                        boolean sameVariant = variantId.equals(runId)
+                                || (!runLabel.isBlank() && runLabel.startsWith(dialogName))
+                                || (runId.isBlank() && runModel.equals(dialog.path("settings").path("model").asText()));
+                        if (sameVariant && !dialogId.isBlank()) {
+                            qualityDialogs.add(dialog.deepCopy());
+                            qualityDialogIds.add(dialogId);
+                            break;
+                        }
+                    }
+                }
+                if (qualityDialogIds.isEmpty()) {
+                    sendJson(exchange, 400, errorJson("Нет выполненных диалогов для оценки качества."));
+                    return;
+                }
+                ObjectNode quality = new RagScriptEvaluator(store).evaluate(qualityDialogIds, qualityScript, client);
+                ObjectNode response = LocalQualityBenchmarkReporter.evaluate(benchmark, quality);
+                response.put("requestId", requestId);
+                response.put("scope", scope);
+                for (String dialogId : dialogIds) store.appendEntry(dialogId, "analysis_result", response.toString());
+                resultSaved = true;
+                sendJson(exchange, 200, response.toString());
                 return;
             }
             if ("script".equals(scope) && "rag_reference_v1".equals(

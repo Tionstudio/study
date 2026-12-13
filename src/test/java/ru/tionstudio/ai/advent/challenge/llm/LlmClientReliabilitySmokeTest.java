@@ -42,6 +42,7 @@ public class LlmClientReliabilitySmokeTest {
             LlmClient.ChatResult retried = retryClient.chatOnce(
                     List.of(new LlmClient.Message("user", "test")), LlmClient.ChatOptions.defaults());
             assertValue("retry-ok".equals(retried.reply()), "transport retry");
+            assertValue(retried.firstTokenMs() != null && retried.firstTokenMs() >= 0, "time to first token");
             assertValue(retryRequests.get() == 2, "one retry after connection failure");
 
             LlmClient loopClient = new LlmClient("test", "http://127.0.0.1:"

@@ -1,0 +1,454 @@
+{
+  "description": "Качество и ресурсы локальных моделей: 6 вариантов по 10 простым вопросам на общие темы и основы информатики. Сравниваются Q4/Q8 одной Gemma 4B, 9B против 35B-A3B в Q4, контекст 8192/16384 и базовый/структурный prompt. Все вопросы имеют короткий однозначный эталонный ответ.",
+  "evaluation": {
+    "type": "local_quality_benchmark_v1",
+    "questions": [
+      {
+        "id": "general-01",
+        "category": "География",
+        "question": "Как называется столица Японии?",
+        "referenceAnswer": "Токио.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-02",
+        "category": "Химия",
+        "question": "Какова химическая формула воды?",
+        "referenceAnswer": "H₂O.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-03",
+        "category": "Математика",
+        "question": "Сколько будет 12 × 8?",
+        "referenceAnswer": "96.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-04",
+        "category": "Астрономия",
+        "question": "Какая планета Солнечной системы самая большая?",
+        "referenceAnswer": "Юпитер.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-05",
+        "category": "Литература",
+        "question": "Кто написал роман «Евгений Онегин»?",
+        "referenceAnswer": "Александр Сергеевич Пушкин.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-06",
+        "category": "Информатика",
+        "question": "Чему равно двоичное число 101 в десятичной системе?",
+        "referenceAnswer": "5.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-07",
+        "category": "Веб-разработка",
+        "question": "Для чего предназначен язык CSS?",
+        "referenceAnswer": "Для описания внешнего вида и стилей веб-страниц.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-08",
+        "category": "Веб-разработка",
+        "question": "Что означает HTTP-код 404?",
+        "referenceAnswer": "Запрошенный ресурс не найден (Not Found).",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-09",
+        "category": "Компьютеры",
+        "question": "Как расшифровывается аббревиатура CPU?",
+        "referenceAnswer": "Central Processing Unit — центральный процессор.",
+        "answerable": true,
+        "pages": []
+      },
+      {
+        "id": "general-10",
+        "category": "Операционные системы",
+        "question": "Кто создал ядро Linux?",
+        "referenceAnswer": "Линус Торвальдс.",
+        "answerable": true,
+        "pages": []
+      }
+    ],
+    "unloadOtherModels": true,
+    "stopOnError": false,
+    "ramSampleIntervalMs": 2000,
+    "comparisons": {
+      "quantization": [
+        "gemma4-q4-base",
+        "gemma4-q8"
+      ],
+      "modelSize": [
+        "qwen9-q4-base",
+        "qwen36-q4-base"
+      ],
+      "context": [
+        "qwen9-q4-base",
+        "qwen9-q4-ctx16k"
+      ],
+      "prompt": [
+        "qwen9-q4-base",
+        "qwen9-q4-structured"
+      ]
+    }
+  },
+  "dialogs": [
+    {
+      "name": "Gemma 3 4B · Q4_K_M · 8192 · базовый prompt",
+      "variant": {
+        "id": "gemma4-q4-base",
+        "model": "gemma",
+        "quantization": "Q4_K_M",
+        "modelSize": "4B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "gemma",
+        "ragKbId": "",
+        "ragMode": "off",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Как называется столица Японии?",
+        "Какова химическая формула воды?",
+        "Сколько будет 12 × 8?",
+        "Какая планета Солнечной системы самая большая?",
+        "Кто написал роман «Евгений Онегин»?",
+        "Чему равно двоичное число 101 в десятичной системе?",
+        "Для чего предназначен язык CSS?",
+        "Что означает HTTP-код 404?",
+        "Как расшифровывается аббревиатура CPU?",
+        "Кто создал ядро Linux?"
+      ]
+    },
+    {
+      "name": "Gemma 3 4B · Q8_0 · 8192 · базовый prompt",
+      "variant": {
+        "id": "gemma4-q8",
+        "model": "gemma8",
+        "quantization": "Q8_0",
+        "modelSize": "4B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "gemma8",
+        "ragKbId": "",
+        "ragMode": "off",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Как называется столица Японии?",
+        "Какова химическая формула воды?",
+        "Сколько будет 12 × 8?",
+        "Какая планета Солнечной системы самая большая?",
+        "Кто написал роман «Евгений Онегин»?",
+        "Чему равно двоичное число 101 в десятичной системе?",
+        "Для чего предназначен язык CSS?",
+        "Что означает HTTP-код 404?",
+        "Как расшифровывается аббревиатура CPU?",
+        "Кто создал ядро Linux?"
+      ]
+    },
+    {
+      "name": "Qwen 3.5 9B · Q4_K_M · 8192 · базовый prompt",
+      "variant": {
+        "id": "qwen9-q4-base",
+        "model": "qwen35",
+        "quantization": "Q4_K_M",
+        "modelSize": "9B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "qwen35",
+        "ragKbId": "",
+        "ragMode": "off",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Как называется столица Японии?",
+        "Какова химическая формула воды?",
+        "Сколько будет 12 × 8?",
+        "Какая планета Солнечной системы самая большая?",
+        "Кто написал роман «Евгений Онегин»?",
+        "Чему равно двоичное число 101 в десятичной системе?",
+        "Для чего предназначен язык CSS?",
+        "Что означает HTTP-код 404?",
+        "Как расшифровывается аббревиатура CPU?",
+        "Кто создал ядро Linux?"
+      ]
+    },
+    {
+      "name": "Qwen 3.5 9B · Q4_K_M · 16384 · базовый prompt",
+      "variant": {
+        "id": "qwen9-q4-ctx16k",
+        "model": "qwen35",
+        "quantization": "Q4_K_M",
+        "modelSize": "9B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "qwen35",
+        "ragKbId": "",
+        "ragMode": "off",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 16384,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Как называется столица Японии?",
+        "Какова химическая формула воды?",
+        "Сколько будет 12 × 8?",
+        "Какая планета Солнечной системы самая большая?",
+        "Кто написал роман «Евгений Онегин»?",
+        "Чему равно двоичное число 101 в десятичной системе?",
+        "Для чего предназначен язык CSS?",
+        "Что означает HTTP-код 404?",
+        "Как расшифровывается аббревиатура CPU?",
+        "Кто создал ядро Linux?"
+      ]
+    },
+    {
+      "name": "Qwen 3.5 9B · Q4_K_M · 8192 · структурный prompt",
+      "variant": {
+        "id": "qwen9-q4-structured",
+        "model": "qwen35",
+        "quantization": "Q4_K_M",
+        "modelSize": "9B",
+        "promptTemplate": "structured"
+      },
+      "settings": {
+        "model": "qwen35",
+        "ragKbId": "",
+        "ragMode": "off",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        },
+        "systemPrompt": "Ты отвечаешь на простые контрольные вопросы. Дай самодостаточный краткий ответ по сути вопроса. Для числового вопроса укажи результат, для фактического — точный факт. Не добавляй необязательных пояснений и предложений продолжить разговор."
+      },
+      "messages": [
+        "Как называется столица Японии?",
+        "Какова химическая формула воды?",
+        "Сколько будет 12 × 8?",
+        "Какая планета Солнечной системы самая большая?",
+        "Кто написал роман «Евгений Онегин»?",
+        "Чему равно двоичное число 101 в десятичной системе?",
+        "Для чего предназначен язык CSS?",
+        "Что означает HTTP-код 404?",
+        "Как расшифровывается аббревиатура CPU?",
+        "Кто создал ядро Linux?"
+      ]
+    },
+    {
+      "name": "Qwen 3.6 35B-A3B · Q4_K_M · 8192 · базовый prompt",
+      "variant": {
+        "id": "qwen36-q4-base",
+        "model": "qwen36",
+        "quantization": "Q4_K_M",
+        "modelSize": "35B-A3B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "qwen36",
+        "ragKbId": "",
+        "ragMode": "off",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Как называется столица Японии?",
+        "Какова химическая формула воды?",
+        "Сколько будет 12 × 8?",
+        "Какая планета Солнечной системы самая большая?",
+        "Кто написал роман «Евгений Онегин»?",
+        "Чему равно двоичное число 101 в десятичной системе?",
+        "Для чего предназначен язык CSS?",
+        "Что означает HTTP-код 404?",
+        "Как расшифровывается аббревиатура CPU?",
+        "Кто создал ядро Linux?"
+      ]
+    }
+  ]
+}

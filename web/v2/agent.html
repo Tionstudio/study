@@ -352,6 +352,19 @@
                         </div>
 
                         <details class="settings-group">
+                            <summary>Гибридный режим · локальная + облачная LLM</summary>
+                            <div class="settings-group-body">
+                                <div class="settings-section-grid">
+                                    <div class="control"><label for="hybridEnabled">Режим маршрутизации</label><select id="hybridEnabled"><option value="false">Обычный</option><option value="true">Сначала локально</option></select></div>
+                                    <div class="control"><label for="hybridLocalModel">Локальная модель</label><select id="hybridLocalModel"></select></div>
+                                    <div class="control"><label for="hybridCloudModel">Облачная модель</label><select id="hybridCloudModel"></select></div>
+                                    <div class="control"><label for="hybridCloudEnabled">Облачный fallback</label><select id="hybridCloudEnabled"><option value="true" selected>Разрешён</option><option value="false">Запрещён</option></select></div>
+                                </div>
+                                <div class="status">Сначала выполняется локальный запрос. Сложные или не прошедшие проверку неприватные запросы повторяются в облаке. Приватные данные блокируются кодом на сервере.</div>
+                            </div>
+                        </details>
+
+                        <details class="settings-group">
                             <summary>Память и инструменты</summary>
                             <div class="settings-group-body">
                                 <div class="settings-section-grid">
@@ -477,6 +490,7 @@
             <div class="inspector-head"><h2>Состояние агента</h2><button id="refreshAll" class="btn small" type="button">Обновить</button></div>
             <div id="layerChips" class="chips"></div>
             <details class="memory-section"><summary>Системный промпт</summary><div class="memory-body"><pre id="systemPrompt"></pre></div></details>
+            <details class="memory-section"><summary>Гибридный режим · приватные данные <span id="privacyBlockCount" class="chip">0</span></summary><div class="memory-body"><div id="hybridStatus" class="status">Обычный режим</div><div id="privacyBlocks" class="status">Блокировок облачной отправки нет.</div></div></details>
 
             <details id="shortTermSection" class="memory-section"><summary>Short-term — текущий диалог</summary><div class="memory-body">
                 <div id="stMeta" class="chips"></div>
@@ -1274,6 +1288,10 @@
         const n = Number(overrides.windowSize || $('windowSize').value || 20);
         return {
             model: overrides.model || $('mainModel').value,
+            hybridEnabled: String(overrides.hybridEnabled ?? $('hybridEnabled').value) === 'true',
+            hybridLocalModel: overrides.hybridLocalModel || $('hybridLocalModel').value,
+            hybridCloudModel: overrides.hybridCloudModel || $('hybridCloudModel').value,
+            hybridCloudEnabled: String(overrides.hybridCloudEnabled ?? $('hybridCloudEnabled').value) === 'true',
             compression: mode, contextMessages: n, slidingMessages: n, summaryKeep: n,
             stickyKeep: Number(overrides.stickyKeep || $('stickyKeep').value || 20),
             summaryEvery: Number(overrides.summaryEvery || $('summaryEvery').value || 10),
@@ -1299,7 +1317,9 @@
         };
     }
     function saveSettings() {
-        const data = {mainModel:$('mainModel').value, analysisModel:$('analysisModel').value, compression:$('compression').value,
+        const data = {mainModel:$('mainModel').value, analysisModel:$('analysisModel').value,
+            hybridEnabled:$('hybridEnabled').value, hybridLocalModel:$('hybridLocalModel').value,
+            hybridCloudModel:$('hybridCloudModel').value, hybridCloudEnabled:$('hybridCloudEnabled').value, compression:$('compression').value,
             windowSize:$('windowSize').value, summaryEvery:$('summaryEvery').value, stickyKeep:$('stickyKeep').value, factsMax:$('factsMax').value,
             maxToolCalls:$('maxToolCalls').value, planning:$('planning').checked, tools:$('tools').checked,
             stickyFacts:$('stickyFacts').checked, mcpServerIds:[...selectedMcpServerIds],
@@ -1586,6 +1606,12 @@
         if (stats.completionTokens != null) chips.push('Выход: ' + stats.completionTokens);
         if (stats.totalTokens != null) chips.push('Всего: ' + stats.totalTokens);
         if (stats.llmCalls != null) chips.push('LLM: ' + stats.llmCalls);
+        if ((stats.localLlmCalls || 0) + (stats.cloudLlmCalls || 0) > 0) {
+            chips.push('Локальные: ' + (stats.localLlmCalls || 0) + ' · ' + (stats.localPromptTokens || 0) + '/' + (stats.localCompletionTokens || 0) + ' ток. · ' + ((stats.localDurationMs || 0) / 1000).toFixed(1) + ' с');
+            chips.push('Облачные: ' + (stats.cloudLlmCalls || 0) + ' · ' + (stats.cloudPromptTokens || 0) + '/' + (stats.cloudCompletionTokens || 0) + ' ток. · ' + ((stats.cloudDurationMs || 0) / 1000).toFixed(1) + ' с');
+        }
+        if (stats.fallbackUsed) chips.push('Облачный fallback');
+        if (stats.cloudBlockedPrivate) chips.push('Облако заблокировано: приватность');
         if (stats.toolCalls != null) chips.push('Инструменты: ' + stats.toolCalls);
         if (stats.mcpCalls != null) chips.push('MCP: ' + stats.mcpCalls + (stats.mcpErrors ? ' · ошибки: ' + stats.mcpErrors : ''));
         for (const [server,count] of Object.entries(stats.mcpByServer || {})) chips.push(server + ': ' + count);
@@ -1677,6 +1703,16 @@
     }
     function renderMemory(memory) {
         $('systemPrompt').textContent = memory.systemPrompt || '';
+        const hybrid = memory.hybrid || {};
+        $('hybridStatus').textContent = hybrid.enabled
+            ? 'Локальная: ' + (hybrid.localModel || '—') + ' · облачная: ' + (hybrid.cloudModel || '—') + ' · fallback ' + (hybrid.cloudEnabled ? 'разрешён' : 'запрещён')
+            : 'Обычный режим';
+        const blocks = hybrid.privacyBlocks || [];
+        $('privacyBlockCount').textContent = blocks.length;
+        $('privacyBlocks').innerHTML = blocks.length ? blocks.slice().reverse().map(block =>
+            '<div class="memory-section"><strong>' + escapeHtml(block.time || '') + ' · ' + escapeHtml(block.stage || '') + '</strong><br>'
+            + (block.matches || []).map(item => escapeHtml(item.category + ': ' + item.masked)).join('<br>') + '</div>').join('')
+            : 'Блокировок облачной отправки нет.';
         renderTaskState(memory.taskState, memory.taskTransitions);
         const layers = memory.layers || {};
         const names = {shortTerm:'ST', working:'WT', longTerm:'LT', system:'System', user:'User'};
@@ -2251,10 +2287,22 @@
     }
 
     function isLocalBenchmark() {
-        return scriptData?.evaluation?.type === 'local_benchmark_v1';
+        return ['local_benchmark_v1', 'local_quality_benchmark_v1'].includes(scriptData?.evaluation?.type);
     }
     function expandedScriptDialogs() {
         if (!isLocalBenchmark()) return scriptData.dialogs || [];
+        if (scriptData.evaluation.type === 'local_quality_benchmark_v1') {
+            return (scriptData.dialogs || []).map(source => {
+                const dialog = JSON.parse(JSON.stringify(source));
+                const context = Number(source.settings?.modelLoad?.contextLength || 0);
+                dialog.benchmarkMeta = {...(source.variant || {}), model:source.settings.model,
+                    requestedContext:context, coldStart:true};
+                dialog.messages = (source.messages || []).map(message => typeof message === 'string'
+                    ? {label:'Контрольный вопрос', text:message}
+                    : {label:message.label || 'Контрольный вопрос', text:String(message.text || '')});
+                return dialog;
+            });
+        }
         const contexts = scriptData.evaluation.contextSweep || [4096, 8192, 16384, 32768];
         const expanded = [];
         for (const source of scriptData.dialogs || []) {
@@ -2274,6 +2322,22 @@
         }
         return expanded;
     }
+    async function waitForModelMemoryRelease() {
+        setStatus('Ожидание освобождения памяти после выгрузки модели…');
+        let previous = -1;
+        for (let attempt = 0; attempt < 15; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            try {
+                const memory = await sampleBenchmarkMemory();
+                const current = Number(memory?.lmStudioRssBytes || 0);
+                // Require two stable samples: the unload API can report success
+                // slightly before the process releases its working set.
+                if (previous >= 0 && Math.abs(current - previous) < 128 * 1024 * 1024) return;
+                previous = current;
+            } catch (_) { /* The next load still returns its actual guardrail error. */ }
+        }
+        setStatus('Память не стабилизировалась за 30 секунд; выполняю загрузку для получения точного статуса.');
+    }
     async function prepareScriptModels(singleDialog = null) {
         const required = new Map();
         const sourceDialogs = singleDialog ? [singleDialog] : (scriptData.dialogs || []);
@@ -2282,6 +2346,7 @@
             const relevance = settings.relevance || {};
             const load = settings.modelLoad || null;
             if (settings.model) required.set(settings.model, loadConfigFor(settings.model, load));
+            if (settings.hybridEnabled && settings.hybridLocalModel) required.set(settings.hybridLocalModel, loadConfigFor(settings.hybridLocalModel, load));
             if (relevance.rewriteEnabled && relevance.rewriteModel && !required.has(relevance.rewriteModel)) {
                 required.set(relevance.rewriteModel, loadConfigFor(relevance.rewriteModel));
             }
@@ -2295,10 +2360,13 @@
         const results = {loads:[], model:'', actualContext:0};
         if (singleDialog && scriptData.evaluation?.unloadOtherModels === true) {
             const requiredIds = new Set(localRequired.map(([modelId]) => modelId));
+            let unloaded = false;
             for (const other of lmStudioModels.filter(model => model.state === 'loaded' && !requiredIds.has(model.id))) {
                 results.loads.push({action:'unload_other', ...(await runModelOperation('unload', other.id,
                     {instanceId:other.loadedInstances?.[0]?.id || ''}, 'script'))});
+                unloaded = true;
             }
+            if (unloaded) await waitForModelMemoryRelease();
             await refreshLmStudioStatus(true);
         }
         let index = 0;
@@ -2327,6 +2395,7 @@
             if (model.state === 'loaded') {
                 results.loads.push({action:'unload', ...(await runModelOperation('unload', modelId,
                     {instanceId:model.loadedInstances?.[0]?.id || ''}, 'script'))});
+                await waitForModelMemoryRelease();
             }
             const loaded = await runModelOperation('load', modelId, config, 'script');
             results.loads.push({action:'load', ...loaded});
@@ -2343,6 +2412,7 @@
         return data.memory;
     }
     async function executeBenchmarkTurn(message, overrides) {
+        if (typeof message === 'string') message = {label:'Контрольный вопрос', text:message};
         const samples = [];
         const errors = [];
         let sampling = true;
@@ -2353,8 +2423,13 @@
         await sample();
         const timer = setInterval(sample, Number(scriptData.evaluation.ramSampleIntervalMs || 2000));
         let result;
+        let executionError = '';
         try { result = await executeTurn(message.text, overrides); }
-        finally {
+        catch (error) {
+            executionError = error.message || String(error);
+            setStatus('Ошибка варианта: ' + executionError + '. Переход к следующему.', true);
+            logAction('script_dialog_turn_failed', {label:message.label, error:executionError});
+        } finally {
             sampling = false; clearInterval(timer); await sampleBenchmarkMemory().then(memory => samples.push(memory)).catch(error => errors.push(error.message));
         }
         const values = key => samples.map(sample => Number(sample?.[key] || 0)).filter(Number.isFinite);
@@ -2367,9 +2442,35 @@
             afterSystemUsedBytes:values('usedBytes').at(-1) || 0, sampleErrors:errors};
         const chat = (result?.llmCalls || []).find(call => call.kind === 'chat');
         const turnErrors = [...(result?.errors || [])];
+        if (executionError) turnErrors.push(executionError);
         if (chat && !String(chat.response || '').trim()) turnErrors.push('Пустой ответ');
         return {result, turn:{label:message.label, textChars:message.text.length, calls:result?.llmCalls || [],
             error:turnErrors.join('; '), ram}};
+    }
+
+    function persistScriptResults() {
+        if (!scriptData) return;
+        try {
+            const benchmark = lastScriptBenchmark ? {...lastScriptBenchmark,
+                runs:(lastScriptBenchmark.runs || []).map(run => ({...run,
+                    turns:(run.turns || []).map(turn => ({...turn,
+                        calls:(turn.calls || []).map(call => ({kind:call.kind, provider:call.provider,
+                            durationMs:call.durationMs, usage:call.usage, response:call.response || ''}))}))}))} : null;
+            localStorage.setItem('agentV2LastScript', JSON.stringify({script:scriptData,
+                dialogIds:scriptDialogIds, results:lastScriptResults, benchmark, sessionId}));
+        } catch (error) { logAction('script_results_persist_failed', {error:error.message}); }
+    }
+    function restoreScriptResults() {
+        try {
+            const saved = JSON.parse(localStorage.getItem('agentV2LastScript') || 'null');
+            if (!saved?.script?.dialogs?.length) return;
+            scriptData = saved.script;
+            scriptDialogIds = Array.isArray(saved.dialogIds) ? saved.dialogIds : [];
+            lastScriptResults = Array.isArray(saved.results) ? saved.results : [];
+            lastScriptBenchmark = saved.benchmark || null;
+            renderScriptResults();
+            setStatus('Восстановлены результаты последнего скрипта. Доступен «Анализ скрипта».');
+        } catch (_) { localStorage.removeItem('agentV2LastScript'); }
     }
 
     async function runScript() {
@@ -2388,7 +2489,7 @@
             if (!benchmark) await prepareScriptModels();
             for (const dialog of runDialogs) {
                 if (abortRequested) break;
-                const meta = dialog.benchmarkMeta || {};
+                const meta = dialog.benchmarkMeta || dialog.variant || {};
                 if (benchmark && failedModels.has(meta.model)) {
                     lastScriptBenchmark.runs.push({...meta, skipped:true, error:'Пропущено после ошибки предыдущего уровня контекста', loads:[], turns:[]});
                     continue;
@@ -2397,7 +2498,7 @@
                 $('pauseBtn').classList.add('hidden'); $('abortBtn').classList.add('hidden');
                 $('pauseBtn').textContent = 'Пауза';
                 addMessage('Скрипт: ' + (dialog.name || 'Диалог'), 'note');
-                const benchmarkRun = benchmark ? {...meta, loads:[], turns:[]} : null;
+                const benchmarkRun = benchmark ? {...meta, label:dialog.name || meta.id, settings:dialog.settings || {}, loads:[], turns:[]} : null;
                 try {
                     if (benchmark) Object.assign(benchmarkRun, await prepareScriptModels(dialog));
                 } catch (error) {
@@ -2433,6 +2534,7 @@
                 }
                 if (sessionId) scriptDialogIds.push(sessionId);
                 if (benchmark) {
+                    benchmarkRun.sessionId = sessionId || '';
                     if (benchmarkRun.turns.some(turn => turn.error) && !benchmarkRun.error) benchmarkRun.error = 'Ошибка или пустой ответ на уровне контекста';
                     lastScriptBenchmark.runs.push(benchmarkRun);
                     if (benchmarkRun.error && scriptData.evaluation.stopOnError !== false) failedModels.add(meta.model);
@@ -2449,7 +2551,7 @@
             if (lastScriptBenchmark) lastScriptBenchmark.completedAt = new Date().toISOString();
             scriptActive = false; scriptPauseRequested = false; releaseScriptPause();
             if (!sessionId) sessionId = originSession;
-            setBusy(false); renderScriptResults();
+            setBusy(false); renderScriptResults(); persistScriptResults();
             if (sessionId) await Promise.all([refreshMemory(), refreshLlmLog(), refreshMcpLog(), refreshActionLog()]);
         }
     }
@@ -2984,11 +3086,13 @@
     $('runScript').onclick = runScript; $('analyzeDialog').onclick = () => analyze('dialog'); $('analyzeScript').onclick = () => analyze('script');
     $('scriptFile').onchange = async () => {
         scriptData = null; $('runScript').disabled = true;
+        scriptDialogIds = []; lastScriptResults = []; lastScriptBenchmark = null;
+        $('scriptResults').style.display = 'none'; $('analyzeScript').disabled = true;
         const file = $('scriptFile').files[0]; if (!file) return;
         try { scriptData = JSON.parse(await file.text()); if (!Array.isArray(scriptData.dialogs)) throw new Error(); $('runScript').disabled = busy; setStatus('Скрипт загружен: ' + scriptData.dialogs.length + ' диалогов.'); logAction('script_loaded', {dialogs:scriptData.dialogs.length}); }
         catch { setStatus('Некорректный скрипт: нужен объект с массивом dialogs.', true); }
     };
-    for (const id of ['mainModel','analysisModel','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragMode','ragSearchType','ragPreFilterTopK','ragTopK','ragMinScore','ragSufficiencyEnabled','ragSufficiencyThreshold','ragMaxTokens','ragMaxPerDocument','ragNeighborWindow','ragParentContext']) $(id).addEventListener('change', saveSettings);
+    for (const id of ['mainModel','analysisModel','hybridEnabled','hybridLocalModel','hybridCloudModel','hybridCloudEnabled','compression','windowSize','summaryEvery','stickyKeep','factsMax','maxToolCalls','stickyFacts','planning','tools','ragMode','ragSearchType','ragPreFilterTopK','ragTopK','ragMinScore','ragSufficiencyEnabled','ragSufficiencyThreshold','ragMaxTokens','ragMaxPerDocument','ragNeighborWindow','ragParentContext']) $(id).addEventListener('change', saveSettings);
     $('mainModel').addEventListener('change', () => { renderModelRuntimeInfo(); renderLoadConfig(); });
     $('lmSettingsModel').addEventListener('change', () => renderLoadConfig($('lmSettingsModel').value));
     for (const id of ['lmContextLength','lmEvalBatchSize','lmFlashAttention','lmOffloadKvCache','lmReloadOnMismatch',...lmGenerationFieldIds]) $(id).addEventListener('change', saveLoadConfig);
@@ -3011,7 +3115,7 @@
     $('applySettingsPreset').onclick = () => applySettingsPreset().catch(error => setStatus(error.message, true));
 
     function applyDialogSettings(settings) {
-        const mapping = {model:'mainModel', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
+        const mapping = {model:'mainModel', hybridEnabled:'hybridEnabled', hybridLocalModel:'hybridLocalModel', hybridCloudModel:'hybridCloudModel', hybridCloudEnabled:'hybridCloudEnabled', compression:'compression', contextMessages:'windowSize', summaryEvery:'summaryEvery',
             stickyKeep:'stickyKeep', factsMax:'factsMax', maxToolCalls:'maxToolCalls', planning:'planning', tools:'tools', stickyFacts:'stickyFacts',
             ragKbId:'ragKbId', ragMode:'ragMode', ragSearchType:'ragSearchType', ragPreFilterTopK:'ragPreFilterTopK', ragTopK:'ragTopK', ragMinScore:'ragMinScore', ragSufficiencyEnabled:'ragSufficiencyEnabled', ragSufficiencyThreshold:'ragSufficiencyThreshold', ragMaxTokens:'ragMaxTokens', ragMaxPerDocument:'ragMaxPerDocument', ragNeighborWindow:'ragNeighborWindow', ragParentContext:'ragParentContext'};
         for (const [key,id] of Object.entries(mapping)) if (settings[key] !== undefined && $(id)) {
@@ -3044,6 +3148,10 @@
         modelDefinitions = data.models || [];
         for (const select of [$('mainModel'), $('analysisModel')]) select.innerHTML = (data.models || []).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
         for (const select of [$('ragRelevanceModel'), $('ragRewriteModel')]) select.innerHTML = '<option value="">Не выбрана</option>' + (data.models || []).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
+        $('hybridLocalModel').innerHTML = (data.models || []).filter(m => m.local).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
+        $('hybridCloudModel').innerHTML = (data.models || []).filter(m => !m.local).map(m => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.id + ' — ' + m.model) + '</option>').join('');
+        if ((data.models || []).some(m => m.id === 'qwen36')) $('hybridLocalModel').value = 'qwen36';
+        if ((data.models || []).some(m => m.id === 'kimi')) $('hybridCloudModel').value = 'kimi';
         $('mainModel').value = (data.models || []).some(m => m.id === 'kimi') ? 'kimi' : data.default;
         const analysis = (data.models || []).find(m => m.model === data.analysisModel); $('analysisModel').value = analysis?.id || data.default;
         try {
@@ -3059,6 +3167,7 @@
         updateCompressionUi(); renderModelRuntimeInfo(); renderLoadConfig();
         await Promise.all([loadProfiles(localStorage.getItem('agentV2ProfileId') || ''), loadMcpServers()]);
         await refreshLmStudioStatus(true);
+        restoreScriptResults();
         await restoreHistory();
         setInterval(syncScheduledChat, 2000);
         setInterval(() => { if (!document.hidden) refreshLmStudioStatus(true); }, 15000);

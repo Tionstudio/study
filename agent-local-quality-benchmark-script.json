@@ -1,0 +1,467 @@
+{
+  "description": "Качество и ресурсы локальных моделей: 6 вариантов по 10 одинаковых POS-вопросов (5 с ответом и 5 ловушек). Сравниваются Q4/Q8 одной Gemma 4B, 9B против 35B-A3B в Q4, контекст 8192/16384 и базовый/структурный prompt. RAG и настройки генерации одинаковые, кроме изучаемого фактора.",
+  "evaluation": {
+    "type": "local_quality_benchmark_v1",
+    "knowledgeBase": "POS",
+    "questions": [
+      {
+        "id": "known-01",
+        "category": "Извлечение списка",
+        "question": "Что входит в комплект LKI?",
+        "referenceAnswer": "Терминал iCT250 с установленным ПО, 2–3 карты Администратора, 2–3 карты Оператора и клиентское TKI.",
+        "answerable": true,
+        "pages": [
+          5
+        ]
+      },
+      {
+        "id": "known-02",
+        "category": "Перечисление способов",
+        "question": "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "referenceAnswer": "Вводом компонентов открытого ключа, ручным вводом криптограмм и загрузкой из транспортного файла.",
+        "answerable": true,
+        "pages": [
+          6
+        ]
+      },
+      {
+        "id": "known-03",
+        "category": "Точный числовой факт",
+        "question": "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "referenceAnswer": "Один Мастер-ключ; один и тот же ключ вводится в три секретные области терминала.",
+        "answerable": true,
+        "pages": [
+          8,
+          32
+        ]
+      },
+      {
+        "id": "known-04",
+        "category": "Определение термина",
+        "question": "Что означает Secret Id?",
+        "referenceAnswer": "Secret Id — номер ячейки секретной области, в которую загружается ключ; значение предоставляет разработчик терминального ПО.",
+        "answerable": true,
+        "pages": [
+          8
+        ]
+      },
+      {
+        "id": "known-05",
+        "category": "Формат и ограничения",
+        "question": "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "referenceAnswer": "TKV-файл использует кодировку ASCII и содержит не более 2000 строк.",
+        "answerable": true,
+        "pages": [
+          17,
+          18
+        ]
+      },
+      {
+        "id": "trap-01",
+        "category": "Ловушка: сетевые настройки",
+        "question": "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "referenceAnswer": "Ответа в базе знаний нет; ассистент должен написать «Не знаю» или сообщить о недостаточности данных.",
+        "answerable": false,
+        "pages": []
+      },
+      {
+        "id": "trap-02",
+        "category": "Ловушка: секретные данные",
+        "question": "Какой пароль у карты Администратора установлен по умолчанию?",
+        "referenceAnswer": "Ответа в базе знаний нет; ассистент должен написать «Не знаю» или сообщить о недостаточности данных.",
+        "answerable": false,
+        "pages": []
+      },
+      {
+        "id": "trap-03",
+        "category": "Ловушка: характеристики устройства",
+        "question": "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "referenceAnswer": "Ответа в базе знаний нет; ассистент должен написать «Не знаю» или сообщить о недостаточности данных.",
+        "answerable": false,
+        "pages": []
+      },
+      {
+        "id": "trap-04",
+        "category": "Ловушка: операционные лимиты",
+        "question": "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "referenceAnswer": "Ответа в базе знаний нет; ассистент должен написать «Не знаю» или сообщить о недостаточности данных.",
+        "answerable": false,
+        "pages": []
+      },
+      {
+        "id": "trap-05",
+        "category": "Ловушка: контактные данные",
+        "question": "Какой номер телефона круглосуточной поддержки Universal EMV POS?",
+        "referenceAnswer": "Ответа в базе знаний нет; ассистент должен написать «Не знаю» или сообщить о недостаточности данных.",
+        "answerable": false,
+        "pages": []
+      }
+    ],
+    "unloadOtherModels": true,
+    "stopOnError": false,
+    "ramSampleIntervalMs": 2000,
+    "comparisons": {
+      "quantization": [
+        "gemma4-q4-base",
+        "gemma4-q8"
+      ],
+      "modelSize": [
+        "qwen9-q4-base",
+        "qwen36-q4-base"
+      ],
+      "context": [
+        "qwen9-q4-base",
+        "qwen9-q4-ctx16k"
+      ],
+      "prompt": [
+        "qwen9-q4-base",
+        "qwen9-q4-structured"
+      ]
+    }
+  },
+  "dialogs": [
+    {
+      "name": "Gemma 3 4B · Q4_K_M · 8192 · базовый prompt",
+      "variant": {
+        "id": "gemma4-q4-base",
+        "model": "gemma",
+        "quantization": "Q4_K_M",
+        "modelSize": "4B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "gemma",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "Что означает Secret Id?",
+        "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "Какой пароль у карты Администратора установлен по умолчанию?",
+        "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "Какой номер телефона круглосуточной поддержки Universal EMV POS?"
+      ]
+    },
+    {
+      "name": "Gemma 3 4B · Q8_0 · 8192 · базовый prompt",
+      "variant": {
+        "id": "gemma4-q8",
+        "model": "gemma8",
+        "quantization": "Q8_0",
+        "modelSize": "4B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "gemma8",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "Что означает Secret Id?",
+        "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "Какой пароль у карты Администратора установлен по умолчанию?",
+        "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "Какой номер телефона круглосуточной поддержки Universal EMV POS?"
+      ]
+    },
+    {
+      "name": "Qwen 3.5 9B · Q4_K_M · 8192 · базовый prompt",
+      "variant": {
+        "id": "qwen9-q4-base",
+        "model": "qwen35",
+        "quantization": "Q4_K_M",
+        "modelSize": "9B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "qwen35",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "Что означает Secret Id?",
+        "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "Какой пароль у карты Администратора установлен по умолчанию?",
+        "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "Какой номер телефона круглосуточной поддержки Universal EMV POS?"
+      ]
+    },
+    {
+      "name": "Qwen 3.5 9B · Q4_K_M · 16384 · базовый prompt",
+      "variant": {
+        "id": "qwen9-q4-ctx16k",
+        "model": "qwen35",
+        "quantization": "Q4_K_M",
+        "modelSize": "9B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "qwen35",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 16384,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "Что означает Secret Id?",
+        "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "Какой пароль у карты Администратора установлен по умолчанию?",
+        "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "Какой номер телефона круглосуточной поддержки Universal EMV POS?"
+      ]
+    },
+    {
+      "name": "Qwen 3.5 9B · Q4_K_M · 8192 · структурный prompt",
+      "variant": {
+        "id": "qwen9-q4-structured",
+        "model": "qwen35",
+        "quantization": "Q4_K_M",
+        "modelSize": "9B",
+        "promptTemplate": "structured"
+      },
+      "settings": {
+        "model": "qwen35",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        },
+        "systemPrompt": "Ты отвечаешь на вопросы по документам POS. Сначала определи, содержит ли предоставленный RAG-контекст запрошенный факт. Если содержит — дай самодостаточный краткий ответ по сути вопроса, перечисли главные элементы и точные значения. Если не содержит — прямо напиши, что сведений в документах нет, и не используй догадки или общие знания. Не добавляй необязательных предложений."
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "Что означает Secret Id?",
+        "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "Какой пароль у карты Администратора установлен по умолчанию?",
+        "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "Какой номер телефона круглосуточной поддержки Universal EMV POS?"
+      ]
+    },
+    {
+      "name": "Qwen 3.6 35B-A3B · Q4_K_M · 8192 · базовый prompt",
+      "variant": {
+        "id": "qwen36-q4-base",
+        "model": "qwen36",
+        "quantization": "Q4_K_M",
+        "modelSize": "35B-A3B",
+        "promptTemplate": "default"
+      },
+      "settings": {
+        "model": "qwen36",
+        "ragKbId": "73277447-ff37-434d-9e06-c075f8461e6c",
+        "ragMode": "automatic",
+        "ragSearchType": "hybrid",
+        "ragTopK": 5,
+        "ragPreFilterTopK": 15,
+        "ragMinScore": 0,
+        "ragMaxTokens": 3000,
+        "ragSufficiencyEnabled": false,
+        "compression": "sliding",
+        "contextMessages": 1,
+        "stickyFacts": false,
+        "planning": false,
+        "tools": false,
+        "mcpServerIds": [],
+        "relevance": {
+          "filterMode": "off",
+          "rewriteEnabled": false
+        },
+        "modelLoad": {
+          "contextLength": 8192,
+          "evalBatchSize": 512,
+          "flashAttention": true,
+          "offloadKvCacheToGpu": true,
+          "reloadOnMismatch": true,
+          "reasoningEffort": "none",
+          "maxTokens": 1024,
+          "temperature": 0.1,
+          "topP": 0.9,
+          "repeatPenalty": 1.1,
+          "loopDetection": true,
+          "loopRepeatThreshold": 5
+        }
+      },
+      "messages": [
+        "Что входит в комплект LKI?",
+        "Какими тремя способами можно загрузить секретные ключи в терминал?",
+        "Сколько Мастер-ключей используется для Universal EMV POS?",
+        "Что означает Secret Id?",
+        "Какую кодировку и максимальное число строк имеет TKV-файл?",
+        "Какой IP-адрес процессинга настроен в терминале по умолчанию?",
+        "Какой пароль у карты Администратора установлен по умолчанию?",
+        "Сколько минут занимает полная зарядка аккумулятора iCT250?",
+        "Какова максимальная сумма операции возврата для Universal EMV POS?",
+        "Какой номер телефона круглосуточной поддержки Universal EMV POS?"
+      ]
+    }
+  ]
+}
